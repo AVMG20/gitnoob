@@ -25,7 +25,6 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
-  scrollPastEnd,
   type DecorationSet,
   type KeyBinding,
   type ViewUpdate
@@ -1100,6 +1099,31 @@ const hasSelection = EditorView.editorAttributes.compute(['selection'], (state):
 )
 
 /**
+ * Room under the last line, half the editor's height, so the end of a file
+ * can be read away from the bottom edge. CodeMirror's `scrollPastEnd` gives a
+ * whole screen less one line, which scrolls the file away to nearly nothing.
+ */
+const roomPastEndPlugin = ViewPlugin.fromClass(
+  class {
+    height = -1
+    attrs: Record<string, string> | null = null
+    update(update: ViewUpdate) {
+      if (this.height >= 0 && !update.geometryChanged) return
+      const height = Math.max(0, Math.round(update.view.scrollDOM.clientHeight / 2))
+      if (height !== this.height) {
+        this.height = height
+        this.attrs = { style: `padding-bottom: ${height}px` }
+      }
+    }
+  }
+)
+
+const roomPastEnd: Extension = [
+  roomPastEndPlugin,
+  EditorView.contentAttributes.of((view) => view.plugin(roomPastEndPlugin)?.attrs ?? null)
+]
+
+/**
  * Everything a view starts with apart from its document, language and keys:
  * the editor of a tab and the search window's preview alike.
  */
@@ -1119,8 +1143,7 @@ export function basics(): Extension {
     semanticColours,
     stickyLines,
     stickyLook,
-    // The last line can be scrolled up to the top, as in an IDE.
-    scrollPastEnd(),
+    roomPastEnd,
     multipleCarets,
     chrome,
     editorLook,
