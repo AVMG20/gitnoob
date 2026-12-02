@@ -931,6 +931,20 @@ function onGutterMenu(event: MouseEvent) {
 
 let lastFind = ''
 
+/**
+ * Whether `pos` is comfortably on screen: below the sticky lines and the find
+ * box, and above the bottom edge. `visibleRanges` is not the test for this:
+ * the editor draws a margin of lines past both edges, and a match in that
+ * margin counts as visible there while it is off screen.
+ */
+function onScreen(view: EditorView, pos: number) {
+  const box = view.scrollDOM.getBoundingClientRect()
+  const at = view.coordsAtPos(pos)
+  if (!at) return false
+  const sticky = view.dom.querySelector<HTMLElement>('.cm-sticky')?.offsetHeight ?? 0
+  return at.top >= box.top + Math.max(44, sticky + 8) && at.bottom <= box.bottom - 44
+}
+
 function showFind() {
   if (!view) return
   const find = props.find
@@ -940,8 +954,7 @@ function showFind() {
     lastFind = key
     const at = findPosition(view, find)
     if (at) {
-      const fits = view.visibleRanges.some((range) => at.from >= range.from && at.to <= range.to)
-      if (!fits) effects.push(EditorView.scrollIntoView(at.from, { y: 'center' }) as never)
+      effects.push(EditorView.scrollIntoView(at.from, { y: onScreen(view, at.from) ? 'nearest' : 'center' }) as never)
     }
   }
   view.dispatch({ effects })

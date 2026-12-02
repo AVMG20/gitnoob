@@ -2076,10 +2076,13 @@ button.fact:hover {
   box-shadow: 0 0 0 1px var(--amber);
 }
 
+/* Its own stacking context, so the editor's layers (the sticky lines sit at
+   z-index 205) stay under the find box, which floats over it from outside. */
 .body {
   flex: 1;
   min-width: 0;
   overflow: auto;
+  isolation: isolate;
 }
 
 .body.dependency {
