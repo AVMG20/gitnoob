@@ -383,10 +383,10 @@ describe('git on files and folders', () => {
 })
 
 describe('how the tree is drawn', () => {
-  it('counts the changed files in a folder', async () => {
+  it('counts the changed files in a folder, for a screen reader', async () => {
     const w = await show()
-    expect(row(w, 'app').find('.count').text()).toBe('4')
-    expect(row(w, 'composer.json').find('.count').exists()).toBe(false)
+    expect(row(w, 'app').find('.sr-only').text()).toBe('4 changed files inside')
+    expect(row(w, 'composer.json').find('.sr-only').exists()).toBe(false)
   })
 
   it('rings the row whose menu is open', async () => {

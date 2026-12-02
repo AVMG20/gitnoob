@@ -6,8 +6,8 @@ import FileTree from '~/components/FileTree.vue'
 import AppModal from '~/components/AppModal.vue'
 import { useGit, type RepoInfo } from '~/composables/useGit'
 import { openTab, resetTabs, switchTabs, tabId, useTabs } from '~/composables/useTabs'
-import { resetFileTree, revealInFiles, treeSession, type DirEntry } from '~/composables/useFileTree'
-import { useContextMenu } from '~/composables/useContextMenu'
+import { resetFileTree, revealInFiles, treeSession, treeView, type DirEntry } from '~/composables/useFileTree'
+import { useContextMenu, type MenuItem } from '~/composables/useContextMenu'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }))
@@ -50,6 +50,18 @@ const row = (w: ReturnType<typeof mount>, path: string) => w.find(`.row[data-pat
 const listed = (w: ReturnType<typeof mount>) =>
   w.findAll('.row').map((one) => one.attributes('data-path'))
 const readDirs = () => calls.filter((one) => one.cmd === 'list_dir').map((one) => one.args.path)
+/** What a row says about its change to a screen reader, in place of its colour. */
+const said = (w: ReturnType<typeof mount>, path: string) => row(w, path).find('.sr-only')
+
+/** A menu item by its label, looking inside submenus too. */
+function item(label: string, items: MenuItem[] = menu.state.items): MenuItem | undefined {
+  for (const one of items) {
+    if (one.label === label) return one
+    const inside = one.children && item(label, one.children)
+    if (inside) return inside
+  }
+  return undefined
+}
 
 beforeEach(() => {
   resetTabs()
@@ -105,7 +117,8 @@ describe('the files tree', () => {
   it('dims what git ignores and does not read an ignored folder until it is opened', async () => {
     const w = await show()
     expect(row(w, 'vendor').classes()).toContain('ignored')
-    expect(row(w, 'vendor').text()).toContain('ignored')
+    // Dimmed, not tagged: the name says enough.
+    expect(row(w, 'vendor').text()).toBe('vendor')
     expect(row(w, 'debug.log').classes()).toContain('ignored')
     expect(row(w, 'app').classes()).not.toContain('ignored')
     expect(readDirs()).not.toContain('vendor')
@@ -116,14 +129,17 @@ describe('the files tree', () => {
     expect(row(w, 'vendor/autoload.php').classes()).toContain('ignored')
   })
 
-  it('colours a folder with changes inside it without opening it', async () => {
+  it('colours a folder with changes inside it, with no dot or number', async () => {
     const w = await show()
     expect(row(w, 'app').classes()).toContain('modified')
+    expect(row(w, 'app').find('.changes').exists()).toBe(false)
+    expect(said(w, 'app').text()).toBe('4 changed files inside')
     expect(row(w, 'composer.json').classes()).not.toContain('modified')
+    expect(row(w, 'composer.json').find('.sr-only').exists()).toBe(false)
     expect(readDirs()).toEqual([''])
   })
 
-  it('colours files like the right panel, with a dot for where the change is', async () => {
+  it('colours files by what changed, with no letter, and says it to a screen reader', async () => {
     const w = await show()
     await row(w, 'app').trigger('click')
     await flushPromises()
@@ -132,27 +148,46 @@ describe('the files tree', () => {
 
     const invoice = row(w, 'app/Billing/InvoiceService.php')
     expect(invoice.classes()).toContain('modified')
-    expect(invoice.find('.dot').classes()).toContain('unstaged')
+    expect(invoice.find('.letter').exists()).toBe(false)
+    expect(said(w, 'app/Billing/InvoiceService.php').text()).toBe('Modified, not staged')
 
     const rates = row(w, 'app/Billing/TaxRates.php')
     expect(rates.classes()).toContain('added')
-    expect(rates.find('.dot').classes()).toContain('staged')
+    expect(said(w, 'app/Billing/TaxRates.php').text()).toBe('Added, staged')
 
-    expect(row(w, 'app/Billing/Money.php').find('.dot').classes()).toContain('both')
-    // Unchanged files have no colour and no dot.
+    expect(said(w, 'app/Billing/Money.php').text()).toBe('Modified, partly staged')
+    // Unchanged folders and files have no colour.
     expect(row(w, 'app/Http').classes()).not.toContain('modified')
+    expect(row(w, 'app/Http').find('.sr-only').exists()).toBe(false)
 
     // A deleted file is still in its folder, struck through.
     const legacy = row(w, 'app/Billing/LegacyTax.php')
     expect(legacy.classes()).toContain('gone')
     expect(legacy.classes()).toContain('deleted')
+    expect(said(w, 'app/Billing/LegacyTax.php').text()).toContain('Deleted')
+  })
+
+  it('tells an untracked file and a conflict apart', async () => {
+    git.store.status = {
+      staged: [],
+      unstaged: [{ path: 'app/Billing/InvoiceService.php', kind: 'untracked' }],
+      conflicted: ['app/Billing/Money.php']
+    }
+    const w = await show()
+    revealInFiles('app/Billing/Money.php')
+    await flushPromises()
+    expect(row(w, 'app/Billing/InvoiceService.php').classes()).toContain('added')
+    expect(said(w, 'app/Billing/InvoiceService.php').text()).toBe('Untracked, not staged')
+    expect(row(w, 'app/Billing/Money.php').classes()).toContain('clash')
+    expect(said(w, 'app/Billing/Money.php').text()).toBe('Conflicted')
+    expect(row(w, 'app').classes()).toContain('clash')
   })
 
   it('follows the status after a stage or an unstage', async () => {
     const w = await show()
     revealInFiles('app/Billing/InvoiceService.php')
     await flushPromises()
-    expect(row(w, 'app/Billing/InvoiceService.php').find('.dot').classes()).toContain('unstaged')
+    expect(said(w, 'app/Billing/InvoiceService.php').text()).toBe('Modified, not staged')
 
     git.store.status = {
       staged: [{ path: 'app/Billing/InvoiceService.php', kind: 'modified' }],
@@ -160,11 +195,12 @@ describe('the files tree', () => {
       conflicted: []
     }
     await flushPromises()
-    expect(row(w, 'app/Billing/InvoiceService.php').find('.dot').classes()).toContain('staged')
+    expect(said(w, 'app/Billing/InvoiceService.php').text()).toBe('Modified, staged')
 
     git.store.status = { staged: [], unstaged: [], conflicted: [] }
     await flushPromises()
-    expect(row(w, 'app/Billing/InvoiceService.php').find('.dot').exists()).toBe(false)
+    expect(said(w, 'app/Billing/InvoiceService.php').exists()).toBe(false)
+    expect(row(w, 'app/Billing/InvoiceService.php').classes()).not.toContain('modified')
     expect(row(w, 'app').classes()).not.toContain('modified')
   })
 
@@ -184,13 +220,59 @@ describe('the files tree', () => {
     expect(tabs.state.tabs[0]!.preview).toBe(false)
   })
 
-  it('reveals and highlights the file that is open', async () => {
+  it('leaves the folders alone when a file opens, and marks it where it shows', async () => {
     const w = await show()
+    openTab({ path: 'composer.json', side: 'unstaged' })
+    await flushPromises()
+    expect(row(w, 'composer.json').classes()).toContain('on')
+    // Open, not selected: the quiet mark, not the selection's fill.
+    expect(row(w, 'composer.json').classes()).not.toContain('selected')
+    openTab({ path: 'app/Billing/InvoiceService.php', side: 'unstaged' })
+    await flushPromises()
+    expect(readDirs()).toEqual([''])
+    expect(treeSession().open).toEqual({})
+  })
+
+  it('finds the open file on asking, with the locate button', async () => {
+    const w = await show()
+    expect(w.find('button[aria-label="Select opened file"]').attributes('disabled')).toBeDefined()
+    openTab({ path: 'app/Billing/InvoiceService.php', side: 'unstaged' })
+    await flushPromises()
+    expect(treeSession().open).toEqual({})
+    await w.find('button[aria-label="Select opened file"]').trigger('click')
+    await flushPromises()
+    expect(treeSession().open).toMatchObject({ app: true, 'app/Billing': true })
+    const invoice = row(w, 'app/Billing/InvoiceService.php')
+    expect(invoice.classes()).toEqual(expect.arrayContaining(['on', 'selected']))
+  })
+
+  it('follows the tab on screen with "Always select opened file" on, kept across restarts', async () => {
+    const w = await show()
+    await w.find('button[aria-label="View options"]').trigger('click')
+    const option = menu.state.items.find((one) => one.label === 'Always select opened file')!
+    expect(option.hint).toBeUndefined()
+    await option.action!()
+    expect(treeView.selectOpened).toBe(true)
+    await flushPromises()
+    expect(JSON.parse(localStorage.getItem('gitnoob.filesView') ?? '{}')).toMatchObject({ selectOpened: true })
+
     openTab({ path: 'app/Billing/InvoiceService.php', side: 'unstaged' })
     await flushPromises()
     expect(readDirs()).toEqual(expect.arrayContaining(['app', 'app/Billing']))
-    expect(row(w, 'app/Billing/InvoiceService.php').classes()).toContain('on')
     expect(treeSession().open).toMatchObject({ app: true, 'app/Billing': true })
+    expect(row(w, 'app/Billing/InvoiceService.php').classes()).toContain('selected')
+  })
+
+  it('reveals a file asked for once, not again each time the tree comes back', async () => {
+    revealInFiles('app/Billing/Money.php')
+    let w = await show()
+    expect(row(w, 'app/Billing/Money.php').classes()).toContain('selected')
+    await row(w, 'app').trigger('click')
+    await flushPromises()
+    expect(treeSession().open).toEqual({})
+    w.unmount()
+    w = await show()
+    expect(treeSession().open).toEqual({})
   })
 
   it('reveals a path that is no longer on disk without an error, shutting the folders it lacks', async () => {
@@ -203,27 +285,78 @@ describe('the files tree', () => {
     expect(w.text()).not.toMatch(/error|not a folder/i)
   })
 
-  it('narrows to matching files, shown flat with their folder', async () => {
+  it('narrows the tree in place: the matches inside their folders, open', async () => {
     const w = await show()
     await w.find('.filter input').setValue('invsvc')
     await new Promise((done) => setTimeout(done, 120))
     await flushPromises()
     expect(calls.some((one) => one.cmd === 'find_files' && one.args.query === 'invsvc')).toBe(true)
     expect(listed(w)).toEqual([
+      'app',
+      'app/Billing',
       'app/Billing/InvoiceService.php',
+      'app/Providers',
       'app/Providers/InvoiceServiceProvider.php'
     ])
+    // Indented like the tree, with the matched letters picked out.
+    expect(row(w, 'app/Billing/InvoiceService.php').attributes('aria-level')).toBe('3')
+    expect(row(w, 'app/Billing/InvoiceService.php').findAll('.guide')).toHaveLength(2)
     const first = row(w, 'app/Billing/InvoiceService.php')
-    expect(first.find('.folder-of').text()).toBe('app/Billing')
     expect(first.findAll('.name b').map((one) => one.text()).join('')).toBe('InvSe')
+    // The tree's own open folders are not touched by it.
+    expect(treeSession().open).toEqual({})
+    // The best match is ready for ↵.
+    expect(first.classes()).toContain('selected')
 
-    await w.find('.filter input').trigger('keydown', { key: 'Enter' })
+    // ↓ and ↑ walk the matched files only, round the end.
+    const box = w.find('.filter input')
+    await box.trigger('keydown', { key: 'ArrowDown' })
+    expect(row(w, 'app/Providers/InvoiceServiceProvider.php').classes()).toContain('selected')
+    await box.trigger('keydown', { key: 'ArrowDown' })
+    expect(row(w, 'app/Billing/InvoiceService.php').classes()).toContain('selected')
+
+    await box.trigger('keydown', { key: 'Enter' })
     expect(tabs.state.active).toBe(tabId('app/Billing/InvoiceService.php'))
     expect(tabs.state.tabs[0]!.preview).toBe(false)
 
-    await w.find('.filter input').trigger('keydown', { key: 'Escape' })
+    // Esc clears it, and the tree shows where the opened file is.
+    await box.trigger('keydown', { key: 'Escape' })
     await flushPromises()
     expect(listed(w)).toContain('app')
+    expect(listed(w)).not.toContain('app/Providers')
+    expect(treeSession().open).toMatchObject({ app: true, 'app/Billing': true })
+    expect(row(w, 'app/Billing/InvoiceService.php').classes()).toContain('selected')
+  })
+
+  it('leaves the tree as it was when a filter is typed and dropped again', async () => {
+    const w = await show()
+    await w.find('.filter input').setValue('invsvc')
+    await new Promise((done) => setTimeout(done, 120))
+    await flushPromises()
+    await w.find('.filter input').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(listed(w)).toEqual(['app', 'vendor', 'composer.json', 'debug.log'])
+    expect(treeSession().open).toEqual({})
+  })
+
+  it('folds a folder of matches without touching the tree, and says when nothing matches', async () => {
+    const w = await show()
+    await w.find('.filter input').setValue('invsvc')
+    await new Promise((done) => setTimeout(done, 120))
+    await flushPromises()
+    await row(w, 'app/Billing').trigger('click')
+    await flushPromises()
+    expect(listed(w)).not.toContain('app/Billing/InvoiceService.php')
+    expect(listed(w)).toContain('app/Providers/InvoiceServiceProvider.php')
+
+    asked.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args: args ?? {} })
+      return cmd === 'find_files' ? [] : null
+    })
+    await w.find('.filter input').setValue('zzz')
+    await new Promise((done) => setTimeout(done, 120))
+    await flushPromises()
+    expect(w.text()).toContain('No files match “zzz”')
   })
 
   it('offers the working-tree actions on a changed file, and asks before a discard', async () => {
@@ -233,8 +366,12 @@ describe('the files tree', () => {
     await row(w, 'app/Billing/Money.php').trigger('contextmenu')
     const labels = menu.state.items.filter((one) => !one.separator).map((one) => one.label)
     expect(labels).toEqual(
-      expect.arrayContaining(['Open', 'Open diff', 'Stage', 'Unstage', 'Discard changes…', 'File history', 'Blame', 'Copy path'])
+      expect.arrayContaining(['Open', 'Open diff', 'Stage', 'Unstage', 'Discard changes…', 'Git', 'Copy path'])
     )
+    // The git items used less often are one level down.
+    expect(labels).not.toContain('File history')
+    const inGit = item('Git')!.children!.filter((one) => !one.separator).map((one) => one.label)
+    expect(inGit).toEqual(['File history', 'Blame', 'Add to .gitignore', 'Stop tracking'])
 
     await menu.state.items.find((one) => one.label === 'Stage')!.action!()
     expect(calls.find((one) => one.cmd === 'stage')?.args).toMatchObject({

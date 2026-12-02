@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ResizeHandle from '~/components/ResizeHandle.vue'
+import { usePanes } from '~/composables/usePanes'
 import {
   Archive,
   ArrowUpFromLine,
@@ -186,7 +188,17 @@ async function toggleAmend(on: boolean) {
  * The commit box is pinned to the bottom and the two file lists share what is
  * left equally. The diff only claims space once a file is actually open.
  */
-const rows = 'minmax(46px, 1fr) minmax(46px, 1fr) auto'
+/**
+ * Unstaged over Staged over the commit box. The edge between the two lists
+ * moves (`staged` in usePanes.ts); until it has, they share the height evenly.
+ * Either list keeps room for its header however far the edge goes.
+ */
+const { layout } = usePanes()
+const rows = computed(() =>
+  layout.staged
+    ? `minmax(46px, 1fr) auto minmax(46px, ${layout.staged}px) auto`
+    : 'minmax(46px, 1fr) auto minmax(46px, 1fr) auto'
+)
 
 /**
  * Fills the box with the message git already wrote, while it is still empty.
@@ -923,6 +935,8 @@ function fileMenu(event: MouseEvent, path: string, side: 'staged' | 'unstaged', 
       />
     </div>
 
+    <ResizeHandle side="staged" />
+
     <!-- Staged -->
     <div
       class="group"
@@ -1268,9 +1282,6 @@ function fileMenu(event: MouseEvent, path: string, side: 'staged' | 'unstaged', 
   transition: background 0.1s;
 }
 
-.group + .group {
-  border-top: 1px solid var(--line);
-}
 
 /* Somewhere a dragged file can land: tinted, with an accent edge. */
 .group.drop {
