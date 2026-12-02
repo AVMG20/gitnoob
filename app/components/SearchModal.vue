@@ -36,6 +36,7 @@ import {
   queryOf,
   refreshFile,
   runTextSearch,
+  scopeInDependency,
   search,
   SEARCH_MODES,
   setQueryOf,
@@ -53,8 +54,9 @@ import {
  * options beside the box, and the rest of the height for the results and the
  * preview. No title and no ✕; Esc and a click outside close it. ↑ and ↓
  * move, ↵ opens and closes, ⌘↵ opens and stays, Tab changes mode, ⌥C ⌥W ⌥R
- * flip the options, ← and → fold a file's hits, ⌘C copies path:line. Focus
- * goes back to wherever it was.
+ * flip the options, ⌥G and ⌥D what git ignores and the dependencies, ← and →
+ * fold a file's hits, ⌘C copies path:line. Focus goes back to wherever it
+ * was.
  *
  * The preview is an editor (`CodePreview`): a click, or ⌘↓ from the box, puts
  * the caret in it at the match, and from then on the keys are the editor's
@@ -65,8 +67,9 @@ import {
  *
  * Tests and dependencies are drawn in a colour of their own and listed after
  * the project's files. Opened with a folder selected in the Files tree, the
- * search is inside that folder, shown as a chip in the box; its ✕, or
- * Backspace in an empty box, searches everything again.
+ * search is inside that folder, all of it whatever the two toggles say, shown
+ * as a chip in the box; its ✕, or Backspace in an empty box, searches the
+ * project again.
  */
 
 const git = useGit()
@@ -89,6 +92,7 @@ let before: Element | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 
 const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac')
+const alt = isMac ? '⌥' : 'Alt+'
 
 const MODE_LABELS: Record<SearchMode, string> = { text: 'In files', files: 'Names', symbols: 'Symbols' }
 const MODE_KEYS: Record<SearchMode, string> = {
@@ -319,9 +323,56 @@ const summary = computed(() => {
     text += done.more ? ` · ${done.more.toLocaleString()}+ more not shown` : ' · stopped here, more not searched'
   } else if (done?.more) text += ` · ${done.more.toLocaleString()} more not shown`
   if (done && search.text.changedOnly) text += ' · only changed files'
-  if (search.text.scope) text += ` · in ${search.text.scope}/`
+  if (search.text.scope) text += ` · everything in ${search.text.scope}/`
+  else {
+    if (search.text.ignored) text += ' · with ignored files'
+    if (search.text.deps) text += ' · with dependencies'
+  }
   return text
 })
+
+/**
+ * What the two source toggles say on hover, with their keys. Inside a folder
+ * they change nothing (everything in it is read), and say so.
+ */
+const SOURCE_KEYS = { ignored: 'KeyG', deps: 'KeyD' } as const
+
+function sourceTitle(mode: 'text' | 'files', which: 'ignored' | 'deps') {
+  const key = `${alt}${which === 'ignored' ? 'G' : 'D'}`
+  const what =
+    which === 'ignored'
+      ? `Files git ignores too, such as .env and app/etc/env.php (${key})`
+      : `Dependencies too: vendor/ and node_modules/ (${key})`
+  if (mode === 'text' && search.text.scope) {
+    return `${what}. Not needed now: everything in ${search.text.scope}/ is searched, whatever this says.`
+  }
+  return search[mode][which] ? `${what}. On.` : what
+}
+
+/** Whether the toggles have no say: a folder is picked and read whole. */
+const sourcesMoot = computed(() => search.mode === 'text' && !!search.text.scope)
+
+/** The chip's hover: where, and that it is all of it. */
+const scopeTitle = computed(() => {
+  const scope = search.text.scope
+  const kind = scopeInDependency(scope) ? 'dependencies included' : 'files git ignores included'
+  return `Searching everything inside ${scope}/, ${kind}, whatever the toggles say. ✕ or Backspace in the empty box searches the project again.`
+})
+
+/**
+ * After a search that found nothing, the sources it left out, offered as
+ * buttons: what git ignores and the dependencies are easy to forget.
+ */
+const leftOut = computed(() => {
+  if (search.mode === 'text') {
+    if (search.text.scope || search.text.changedOnly) return []
+    return (['ignored', 'deps'] as const).filter((which) => !search.text[which])
+  }
+  if (search.mode === 'files') return (['ignored', 'deps'] as const).filter((which) => !search.files[which])
+  return []
+})
+
+const LEFT_OUT_LABEL = { ignored: 'files git ignores', deps: 'dependencies' } as const
 
 /** Every match in the file under the cursor, for the preview to mark. */
 const previewHits = computed(() => {
@@ -535,9 +586,11 @@ function open(item: Item | null, stay: boolean) {
     return
   }
   // A file that was looked for: the sidebar comes to the Files tree with it.
+  // ↵ is a jump, in a tab back closes again unless it is kept or changed;
+  // ⌘↵, opening one result after another, keeps each.
   openTab(
     { path: item.path, mode: 'file', side: 'unstaged' },
-    { line: item.line ?? undefined, reveal: 'switch' }
+    { line: item.line ?? undefined, reveal: 'switch', jump: !stay }
   )
   if (!stay) closeSearch()
 }
@@ -622,6 +675,16 @@ function onKey(event: KeyboardEvent) {
     if (search.mode !== 'text') return
     const option = OPTION_KEYS[event.code]!
     search.text[option] = !search.text[option]
+  } else if (
+    event.altKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    (event.code === SOURCE_KEYS.ignored || event.code === SOURCE_KEYS.deps)
+  ) {
+    // ⌥G and ⌥D by the key's place too: on a Mac ⌥ makes them type © and ∂.
+    event.preventDefault()
+    if (search.mode === 'symbols') return
+    toggleSource(search.mode, event.code === SOURCE_KEYS.ignored ? 'ignored' : 'deps')
   } else if (mod && !event.altKey && !event.shiftKey && event.code === 'KeyC' && current.value) {
     // A selection in the box is copied as usual; otherwise the result is.
     if (field?.tagName === 'INPUT' && field.selectionStart !== field.selectionEnd) return
@@ -702,10 +765,11 @@ const query = computed({
   set: (value: string) => setQueryOf(search.mode, value)
 })
 
-const alt = isMac ? '⌥' : 'Alt+'
 const hint = computed(
   () =>
-    `↵ open · ${keyLabel('mod+enter')} open, keep searching · ${keyLabel('mod+arrowdown')} edit in the preview · Tab mode · ${keyLabel('mod+c')} copy path:line · Esc close`
+    `↵ open · ${keyLabel('mod+enter')} open, keep searching · ${keyLabel('mod+arrowdown')} edit in the preview · Tab mode` +
+    (search.mode === 'symbols' ? '' : ` · ${alt}G ignored files · ${alt}D dependencies`) +
+    ` · ${keyLabel('mod+c')} copy path:line · Esc close`
 )
 </script>
 
@@ -720,11 +784,12 @@ const hint = computed(
             v-if="search.mode === 'text' && search.text.scope"
             class="scope"
             data-testid="search-scope"
-            :title="`Searching inside ${search.text.scope}/ only. Backspace in the empty box searches everything.`"
+            :title="scopeTitle"
           >
             <Folder :size="12" />
             <span class="scope-path">{{ search.text.scope }}/</span>
-            <button type="button" class="scope-x" aria-label="Search everything" @click="search.text.scope = ''">
+            <span class="scope-all" data-testid="search-scope-all">all files</span>
+            <button type="button" class="scope-x" aria-label="Search the whole project" @click="search.text.scope = ''">
               <X :size="11" />
             </button>
           </span>
@@ -781,9 +846,10 @@ const hint = computed(
             <button
               class="opt"
               data-option="ignored"
-              :class="{ on: search.text.ignored }"
+              :class="{ on: search.text.ignored, moot: sourcesMoot }"
               :aria-pressed="search.text.ignored"
-              title="Include files git ignores (app/etc/env.php, .env), after the project's"
+              :aria-label="`Files git ignores (${alt}G)`"
+              :title="sourceTitle('text', 'ignored')"
               @click="toggleSource('text', 'ignored')"
             >
               <EyeOff :size="14" />
@@ -791,9 +857,10 @@ const hint = computed(
             <button
               class="opt"
               data-option="deps"
-              :class="{ on: search.text.deps }"
+              :class="{ on: search.text.deps, moot: sourcesMoot }"
               :aria-pressed="search.text.deps"
-              title="Include dependencies: vendor/ and node_modules/, last"
+              :aria-label="`Dependencies (${alt}D)`"
+              :title="sourceTitle('text', 'deps')"
               @click="toggleSource('text', 'deps')"
             >
               <Package :size="14" />
@@ -816,7 +883,8 @@ const hint = computed(
               data-option="ignored"
               :class="{ on: search.files.ignored }"
               :aria-pressed="search.files.ignored"
-              title="Include files git ignores (app/etc/env.php, .env), among the project's"
+              :aria-label="`Files git ignores (${alt}G)`"
+              :title="sourceTitle('files', 'ignored')"
               @click="toggleSource('files', 'ignored')"
             >
               <EyeOff :size="14" />
@@ -826,7 +894,8 @@ const hint = computed(
               data-option="deps"
               :class="{ on: search.files.deps }"
               :aria-pressed="search.files.deps"
-              title="Include dependencies: vendor/ and node_modules/, after everything else"
+              :aria-label="`Dependencies (${alt}D)`"
+              :title="sourceTitle('files', 'deps')"
               @click="toggleSource('files', 'deps')"
             >
               <Package :size="14" />
@@ -957,12 +1026,29 @@ const hint = computed(
                 </template>
               </div>
             </template>
-            <p
+            <div
               v-if="!items.length && query && !(search.mode === 'text' && search.running)"
               class="none faint"
             >
-              {{ search.done?.error ? '' : 'Nothing found.' }}
-            </p>
+              <template v-if="!search.done?.error">
+                <p>Nothing found{{ search.mode === 'text' && search.text.scope ? ` in ${search.text.scope}/` : '' }}.</p>
+                <p v-if="leftOut.length" class="left-out" data-testid="search-left-out">
+                  Look in
+                  <template v-for="(which, index) in leftOut" :key="which">
+                    <template v-if="index"> or </template>
+                    <button
+                      type="button"
+                      class="link"
+                      :data-source="which"
+                      @click="toggleSource(search.mode as 'text' | 'files', which)"
+                    >
+                      {{ LEFT_OUT_LABEL[which] }} ({{ alt }}{{ which === 'ignored' ? 'G' : 'D' }})</button
+                    ></template
+                  >
+                  too.
+                </p>
+              </template>
+            </div>
             <p v-else-if="!items.length && !query && search.mode === 'symbols'" class="none faint">
               Type a class, function or method name. Capitals match capitals: MECC finds
               MakeExactConnectionCommand.
@@ -1084,6 +1170,11 @@ const hint = computed(
 .opt.on {
   background: var(--primary-bg);
   color: var(--accent-soft);
+}
+
+/* Inside a picked folder the source toggles have no say: drawn quieter. */
+.opt.moot {
+  opacity: 0.45;
 }
 
 .mask-field {
@@ -1320,7 +1411,8 @@ const hint = computed(
 .code {
   overflow: hidden;
   text-overflow: ellipsis;
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: 12px;
 }
 
@@ -1444,6 +1536,16 @@ const hint = computed(
   white-space: nowrap;
 }
 
+.scope-all {
+  flex: none;
+  padding: 0 5px;
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--text-faint);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
 .scope-x {
   display: grid;
   place-items: center;
@@ -1480,6 +1582,23 @@ const hint = computed(
 .none {
   padding: 10px;
   font-size: 12px;
+}
+
+.none p {
+  margin: 0;
+}
+
+.left-out {
+  margin-top: 6px !important;
+}
+
+.left-out .link {
+  color: var(--accent-soft);
+  font-size: inherit;
+}
+
+.left-out .link:hover {
+  text-decoration: underline;
 }
 
 /* A folder's preview: its files and folders, one level down. */

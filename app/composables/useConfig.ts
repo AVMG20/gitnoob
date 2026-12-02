@@ -103,6 +103,12 @@ export interface GlobalSettings {
   tab_width?: number
   /** The code font in px, in every view of code; ⌘+ and ⌘− over code change it. */
   editor_font_size?: number
+  /** The face code is set in: `jetbrains-mono`, `fira-code`, `system`, or a font's own name. */
+  code_font?: string
+  /** Ligatures in code (`->` drawn as an arrow, in the faces that have them). */
+  code_ligatures?: boolean
+  /** Dots for spaces and arrows for tabs in the editor. Trailing whitespace is marked either way. */
+  show_whitespace?: boolean
   /** Check the signature on every commit the graph draws. */
   verify_signatures: boolean
   /** Clicking a worktree turns this tab into it rather than opening a new one. */

@@ -11,7 +11,7 @@ import DiscardConflictsDialog from '~/components/DiscardConflictsDialog.vue'
 import { useGit } from '~/composables/useGit'
 import { openTab, goBack, resetTabs, switchTabs, useTabs } from '~/composables/useTabs'
 import { openSearch, resetSearch } from '~/composables/useSearch'
-import { resetFileTree, treeSession } from '~/composables/useFileTree'
+import { resetFileTree, treeSession, treeView } from '~/composables/useFileTree'
 import { resetDrafts } from '~/composables/useCommitDraft'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -114,13 +114,19 @@ describe('opening a file from the right panel', () => {
     expect(treeSession().mode).toBe('branches')
   })
 
-  it('still reveals it when Files is already showing', async () => {
+  it('leaves the tree as it is when Files is already showing, unless it is set to follow', async () => {
     treeSession().mode = 'files'
     const t = await tree()
     openTab({ path: 'app/app.vue', side: 'unstaged', mode: 'diff' }, { preview: true })
     await flushPromises()
     await flushPromises()
     expect(treeSession().mode).toBe('files')
+    expect(treeSession().open).toEqual({})
+    expect(t.find('.row.on').exists()).toBe(false)
+
+    treeView.selectOpened = true
+    await flushPromises()
+    await flushPromises()
     expect(t.find('.row.on').attributes('data-path')).toBe('app/app.vue')
   })
 })

@@ -53,7 +53,8 @@ export interface AutocompleteOptions {
 /** One member as `complete_members` gives it. */
 export interface MemberItem {
   name: string
-  kind: 'method' | 'property' | 'constant' | 'case'
+  /** The last six are Rust's, after `module::`. */
+  kind: 'method' | 'property' | 'constant' | 'case' | 'function' | 'class' | 'enum' | 'trait' | 'type' | 'namespace' | 'macro'
   static: boolean
   visibility: string
   signature: string | null
@@ -72,7 +73,9 @@ export interface MemberList {
 /** One project name as `complete_symbols` gives it. */
 export interface SymbolItem {
   name: string
-  kind: 'class' | 'interface' | 'trait' | 'enum' | 'function' | 'constant'
+  /** The last five are Rust's names in scope (`complete_symbols` with the text). */
+  kind: 'class' | 'interface' | 'trait' | 'enum' | 'function' | 'constant' | 'variable' | 'namespace' | 'type' | 'macro' | 'case'
+  /** The file it is defined in; for a Rust name in scope, what it is (`local`, the path it was imported from). */
   path: string
 }
 
@@ -85,7 +88,14 @@ const MEMBER_TYPES: Record<string, string> = {
   method: 'method',
   property: 'property',
   constant: 'constant',
-  case: 'case'
+  case: 'case',
+  function: 'function',
+  class: 'class',
+  enum: 'enum',
+  trait: 'trait',
+  type: 'type',
+  namespace: 'namespace',
+  macro: 'function'
 }
 
 /** PHP, and a Magento `.phtml` template, which is PHP inside HTML. */
@@ -100,8 +110,9 @@ interface FrameworkCompletions {
 /** A template: names in it are written in full, never imported with `use`. */
 const TEMPLATE = /\.(blade\.php|phtml)$/i
 const SCRIPT = /\.(m|c)?(j|t)sx?$|\.vue$/i
+const RUST = /\.rs$/i
 /** The languages the backend knows members in. */
-const MEMBERS = /\.(php|phtml|m?[jt]sx?|c[jt]s|vue)$/i
+const MEMBERS = /\.(php|phtml|m?[jt]sx?|c[jt]s|vue|rs)$/i
 
 /** Whether `pos` is inside a comment or a string (not in an interpolation in one). */
 export function quiet(state: EditorState, pos: number): boolean {
@@ -131,6 +142,14 @@ export function memberAccess(path: string, before: string): string | null {
     const found = /(->|::)\$?[A-Za-z0-9_\x80-￿]*$/.exec(before)
     return found ? found[1]! : null
   }
+  if (RUST.test(path)) {
+    // `value.`, `call()?.`, `module::`, `Type::`, `Vec::<u8>::`; not `1.` or `..`.
+    const scoped = /([A-Za-z0-9_>])::[A-Za-z0-9_]*$/.exec(before)
+    if (scoped) return '::'
+    const dotted = /([A-Za-z0-9_)\]?])\.[A-Za-z0-9_]*$/.exec(before)
+    if (!dotted || /(^|[^A-Za-z0-9_])[0-9]+\.[A-Za-z0-9_]*$/.test(before)) return null
+    return '.'
+  }
   if (!SCRIPT.test(path)) return null
   const found = /([A-Za-z0-9_$)\]\x80-￿])\??\.[A-Za-z0-9_$\x80-￿]*$/.exec(before)
   if (!found || /^[0-9]$/.test(found[1]!)) return null
@@ -138,8 +157,13 @@ export function memberAccess(path: string, before: string): string | null {
 }
 
 /** Whether a class picked from the list may need a `use` line. */
-function importable(path: string, item: SymbolItem) {
+export function importable(path: string, item: SymbolItem) {
   if (TEMPLATE.test(path)) return false
+  // Rust: a workspace type or function from another module (complete.rs
+  // says when it is in scope already). A name in scope has no file.
+  if (RUST.test(path)) {
+    return RUST.test(item.path) && ['class', 'interface', 'enum', 'trait', 'type', 'function'].includes(item.kind)
+  }
   return PHP.test(path) && PHP.test(item.path) && item.kind !== 'function' && item.kind !== 'constant'
 }
 
@@ -152,6 +176,10 @@ function importable(path: string, item: SymbolItem) {
  */
 export function wantsImport(state: EditorState, from: number): boolean {
   const lead = state.sliceDoc(state.doc.lineAt(from).from, from)
+  // Rust: not in a `use` or `mod` line, and not after `::` or `.`.
+  if (state.facet(language)?.name === 'rust') {
+    return !/^\s*(pub(\([^)]*\))?\s+)?(use|mod)\b/.test(lead) && !/(::|\.)\s*$/.test(lead)
+  }
   if (/\\\s*$/.test(lead)) return false
   if (/^\s*namespace\b/.test(lead)) return false
   if (!/^\s*use\b/.test(lead)) return true
@@ -288,11 +316,14 @@ export function autocomplete(options: AutocompleteOptions): Extension {
     if (!MEMBERS.test(path)) return null
     if (!(await settle(context))) return null
     const mine = ++latestNames
+    // Rust: with the text, so the names in scope at the caret come first.
+    const rust = RUST.test(path)
     const found = await invokeAt<SymbolItem[]>(options.repo, 'complete_symbols', {
       prefix: word,
       path,
       limit: SYMBOL_LIMIT,
-      changed: options.changed()
+      changed: options.changed(),
+      ...(rust ? { offset: context.pos, text: context.state.doc.toString() } : {})
     }).catch(() => [] as SymbolItem[])
     if (mine !== latestNames || context.aborted || !found?.length) return null
     return {
@@ -301,8 +332,9 @@ export function autocomplete(options: AutocompleteOptions): Extension {
       options: found.map(
         (item, rank): Completion => ({
           label: item.name,
-          type: item.kind,
-          detail: folder(item.path),
+          type: item.kind === 'macro' ? 'function' : item.kind,
+          // A Rust name in scope says what it is rather than where its file is.
+          detail: rust && !RUST.test(item.path) ? item.path : folder(item.path),
           // The backend's order among names that match as well.
           boost: Math.max(1, 40 - rank),
           apply: (view, completion, from, to) => {
@@ -501,14 +533,19 @@ const completionLook = EditorView.theme({
     padding: '3px'
   },
   '.cm-tooltip.gn-complete > ul': {
-    fontFamily: 'var(--mono)',
+    fontFamily: 'var(--code-font)',
+    fontVariantLigatures: 'var(--code-ligatures)',
     fontSize: 'var(--code-size, 12px)',
-    maxHeight: 'calc(var(--code-row, 18px) * 12)',
+    maxHeight: 'calc(var(--code-row, 16px) * 12)',
     minWidth: '260px'
   },
+  // A row: the kind's badge, the name, and what it is (a type, a class)
+  // pushed to the right edge as a column of its own, as an IDE lays it out.
   '.cm-tooltip.gn-complete > ul > li': {
+    display: 'flex',
+    alignItems: 'center',
     padding: '1px 8px 1px 4px',
-    lineHeight: 'var(--code-row, 18px)',
+    lineHeight: 'var(--code-row, 16px)',
     borderRadius: '4px'
   },
   '.cm-tooltip.gn-complete > ul > li[aria-selected]': {
@@ -520,19 +557,35 @@ const completionLook = EditorView.theme({
     color: 'var(--primary)',
     fontWeight: '600'
   },
+  '.cm-completionLabel': { flex: '1 1 auto', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' },
   '.cm-completionDetail': {
-    marginLeft: '10px',
+    flex: 'none',
+    marginLeft: 'auto',
+    paddingLeft: '16px',
+    maxWidth: '45%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
     fontStyle: 'normal',
     color: 'var(--text-faint)'
   },
   '.cm-completionIcon': {
-    width: '1.1em',
+    flex: 'none',
+    width: 'auto',
     paddingRight: '6px',
     opacity: '1',
     fontFamily: 'var(--font)',
-    fontSize: 'calc(var(--code-size, 12px) - 2px)',
-    fontWeight: '600',
+    fontSize: 'calc(var(--code-size, 12px) - 3px)',
+    fontWeight: '700',
     textAlign: 'center'
+  },
+  // The letter on a small tinted square of its own colour.
+  '.cm-completionIcon:after': {
+    display: 'inline-block',
+    width: '15px',
+    height: '15px',
+    lineHeight: '15px',
+    borderRadius: '4px',
+    backgroundColor: 'color-mix(in srgb, currentColor 16%, transparent)'
   },
   '.cm-completionIcon-method:after, .cm-completionIcon-function:after': { content: "'m'", color: 'var(--info)' },
   '.cm-completionIcon-function:after': { content: "'f'" },

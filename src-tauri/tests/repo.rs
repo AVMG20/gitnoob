@@ -8501,6 +8501,86 @@ fn marked(marks: &[symbols::Mark]) -> Vec<(String, &'static str)> {
 }
 
 #[test]
+fn quick_info_gives_the_definition_header_and_its_doc_comment() {
+    let sandbox = Sandbox::new("symbols-quick-info");
+    let rates = r#"<?php
+namespace App\Billing;
+
+final class Rates
+{
+    /**
+     * The rate for a country, as a fraction.
+     *
+     * @param string $country Two letters.
+     * @return float
+     */
+    #[Pure]
+    public function rateFor(
+        string $country,
+        bool $reduced = false
+    ): float {
+        return 0.21;
+    }
+
+    public function plain(): void
+    {
+    }
+}
+"#;
+    let caller = r#"<?php
+namespace App\Billing;
+
+class Checkout
+{
+    public function run(Rates $rates): float
+    {
+        $rates->plain();
+        return $rates->rateFor('NL');
+    }
+}
+"#;
+    put(&sandbox, "app/Billing/Rates.php", rates);
+    put(&sandbox, "app/Billing/Checkout.php", caller);
+    sandbox.git(&["add", "--all"]);
+    sandbox.git(&["commit", "-q", "-m", "Rates"]);
+    let state = sandbox.state();
+
+    // A call in another file: the definition's header, every line of it up to
+    // the brace, and the doc comment over the attribute, markers gone.
+    let offset = caller.find("rateFor('NL')").unwrap() as u32 + 2;
+    let info = symbols::quick_info(&state, "app/Billing/Checkout.php", offset, None)
+        .unwrap()
+        .expect("quick info for a call");
+    assert_eq!(info.name, "rateFor");
+    assert_eq!(info.kind, "method");
+    assert_eq!((info.path.as_str(), info.line), ("app/Billing/Rates.php", 13));
+    assert_eq!(
+        info.signature,
+        "public function rateFor(\n    string $country,\n    bool $reduced = false\n): float"
+    );
+    assert_eq!(
+        info.doc,
+        "The rate for a country, as a fraction.\n\n@param string $country Two letters.\n@return float"
+    );
+    assert_eq!(info.count, 1);
+
+    // Unsaved text is what is read for the file it is asked about.
+    let edited = caller.replace("$rates->plain();", "$rates->plain();\n        $rates->plain();");
+    let offset = edited.rfind("plain()").unwrap() as u32 + 1;
+    let info = symbols::quick_info(&state, "app/Billing/Checkout.php", offset, Some(&edited))
+        .unwrap()
+        .expect("quick info for a method with no doc");
+    assert_eq!(info.signature, "public function plain(): void");
+    assert_eq!(info.doc, "");
+
+    // Nothing for a word that is not a name with a definition.
+    let offset = caller.find("namespace").unwrap() as u32 + 1;
+    assert!(symbols::quick_info(&state, "app/Billing/Checkout.php", offset, None)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn the_symbol_finder_finds_definitions_by_fuzzy_name_and_by_capitals() {
     let sandbox = php_project("symbols-find");
     let state = sandbox.state();
@@ -10183,7 +10263,9 @@ fn a_search_inside_a_folder_whose_contents_git_ignores_reads_them_all() {
         files::ignored_files(&sandbox.root).unwrap();
     }
     assert_eq!(paths("var"), ["var/cache/mage--1/x"]);
-    assert_eq!(paths("app"), ["app/Product.php"]);
+    // A folder of the project is read whole too: the project's files, then
+    // what git ignores in it.
+    assert_eq!(paths("app"), ["app/Product.php", "app/.hidden/note.txt"]);
     // A file committed inside vendor/ is read once, kept list or not.
     for _ in 0..2 {
         assert_eq!(
@@ -10291,6 +10373,173 @@ fn a_search_takes_ignored_files_and_dependencies_when_asked_and_after_the_projec
             "app/code/Acme/Shop/Model/Product.php",
             "app/code/Acme/Shop/Test/Unit/Model/ProductTest.php"
         ]
+    );
+}
+
+/// A Magento shop as Composer leaves it: modules in vendor/ under
+/// `/vendor/*` with the committed `vendor/.htaccess`, an ignored `.env` and
+/// `app/etc/env.php`, and build output inside a theme.
+fn magento_shop_sandbox(tag: &str) -> Sandbox {
+    let sandbox = Sandbox::new(tag);
+    let put = |path: &str, text: &str| {
+        let full = sandbox.root.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    put(".env", "DB_HOST=db\nshop_marker=1\n");
+    put("app/etc/env.php", "<?php return ['shop_marker' => 1];\n");
+    put("app/etc/config.php", "<?php return ['modules' => []];\n");
+    put(
+        "app/code/Acme/Cart/Model/Cart.php",
+        "<?php // shop_marker in the project\n",
+    );
+    put("vendor/.htaccess", "Deny from all\n");
+    put(
+        "vendor/magento/module-checkout/Model/Session.php",
+        "<?php // shop_marker in a module\n",
+    );
+    put(
+        "vendor/magento/module-checkout/etc/di.xml",
+        "<config><!-- shop_marker --></config>\n",
+    );
+    put(
+        "app/design/frontend/Acme/theme/node_modules/x/index.js",
+        "// shop_marker in build output\n",
+    );
+    sandbox.write(
+        ".gitignore",
+        "/vendor/*\n!/vendor/.htaccess\n/.env\n/app/etc/env.php\nnode_modules/\n",
+    );
+    sandbox.git(&["add", "--all"]);
+    sandbox.git(&["commit", "-q", "-m", "shop"]);
+    sandbox
+}
+
+#[test]
+fn a_search_inside_the_root_vendor_folder_reads_every_module_with_the_toggles_off() {
+    let sandbox = magento_shop_sandbox("search-scope-vendor");
+    // vendor/ itself is not ignored here (its .htaccess is committed), but it
+    // is the dependency folder, so a search kept to it reads all of it.
+    assert!(!files::path_ignored_at(&sandbox.root, "vendor").unwrap());
+    let paths = |scope: &str| -> Vec<String> {
+        let (found, done) = search_all(
+            &sandbox,
+            "shop_marker",
+            search::SearchOptions {
+                scope: scope.into(),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(done.error.is_none(), "{done:?}");
+        found.into_iter().map(|one| one.path).collect()
+    };
+    // Walked by hand the first time, from the kept list after.
+    for _ in 0..2 {
+        assert_eq!(
+            paths("vendor"),
+            [
+                "vendor/magento/module-checkout/Model/Session.php",
+                "vendor/magento/module-checkout/etc/di.xml"
+            ]
+        );
+        assert_eq!(
+            paths("vendor/magento/module-checkout/etc"),
+            ["vendor/magento/module-checkout/etc/di.xml"]
+        );
+        files::dependency_files(&sandbox.root).unwrap();
+    }
+    // The whole tree with the toggles off leaves vendor/ and what git
+    // ignores out.
+    assert_eq!(paths(""), ["app/code/Acme/Cart/Model/Cart.php"]);
+}
+
+#[test]
+fn a_search_inside_a_project_folder_reads_what_git_ignores_in_it() {
+    let sandbox = magento_shop_sandbox("search-scope-ignored");
+    let paths = |scope: &str| -> Vec<String> {
+        let (found, done) = search_all(
+            &sandbox,
+            "shop_marker",
+            search::SearchOptions {
+                scope: scope.into(),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(done.error.is_none(), "{done:?}");
+        found.into_iter().map(|one| one.path).collect()
+    };
+    // Walked by hand before the list of ignored files is kept, from the list
+    // after: the same answer. Build output stays out either way.
+    for _ in 0..2 {
+        assert_eq!(
+            paths("app"),
+            ["app/code/Acme/Cart/Model/Cart.php", "app/etc/env.php"]
+        );
+        assert_eq!(paths("app/etc"), ["app/etc/env.php"]);
+        files::ignored_files(&sandbox.root).unwrap();
+    }
+}
+
+#[test]
+fn the_ignored_toggle_finds_env_files_by_content_and_by_name() {
+    let sandbox = magento_shop_sandbox("search-env-files");
+    let inside = |ignored: bool, dependencies: bool| -> Vec<String> {
+        search_all(
+            &sandbox,
+            "shop_marker",
+            search::SearchOptions {
+                ignored,
+                dependencies,
+                ..Default::default()
+            },
+            None,
+        )
+        .0
+        .into_iter()
+        .map(|one| one.path)
+        .collect()
+    };
+    assert_eq!(inside(false, false), ["app/code/Acme/Cart/Model/Cart.php"]);
+    assert_eq!(
+        inside(true, false),
+        [
+            "app/code/Acme/Cart/Model/Cart.php",
+            ".env",
+            "app/etc/env.php"
+        ]
+    );
+    assert_eq!(
+        inside(true, true),
+        [
+            "app/code/Acme/Cart/Model/Cart.php",
+            ".env",
+            "app/etc/env.php",
+            "vendor/magento/module-checkout/Model/Session.php",
+            "vendor/magento/module-checkout/etc/di.xml"
+        ]
+    );
+    // By name: `env` finds both with ignored files on, neither with it off.
+    let names = |ignored: bool| -> Vec<String> {
+        files::find_paths(&sandbox.root, "env", 60, 1, &[], false, ignored, false)
+            .unwrap()
+            .into_iter()
+            .map(|one| one.path)
+            .collect()
+    };
+    let with = names(true);
+    assert!(with.iter().any(|path| path == ".env"), "{with:?}");
+    assert!(
+        with.iter().any(|path| path == "app/etc/env.php"),
+        "{with:?}"
+    );
+    let without = names(false);
+    assert!(
+        without
+            .iter()
+            .all(|path| path != ".env" && path != "app/etc/env.php"),
+        "{without:?}"
     );
 }
 
@@ -14055,4 +14304,642 @@ fn nothing_is_made_or_moved_outside_the_work_tree_or_inside_git() {
         assert!(!outside.join("a.txt").exists());
         let _ = std::fs::remove_dir_all(&outside);
     }
+}
+
+// --- Rust: modules, crates, types (rustnav.rs, cargo.rs) ---------------------
+
+/// A Cargo workspace with two member crates, a crate from a fake registry
+/// with a proc-macro crate beside it, and a fake `rust-src`. The cargo home
+/// lives outside the work tree, as the real one does.
+struct RustWorld {
+    sandbox: Sandbox,
+    home: PathBuf,
+}
+
+impl Drop for RustWorld {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+const RUST_MAIN: &str = r#"mod foo;
+
+use core_lib::config::{ConnectionConfig, Database};
+use laravel::config::{self, Env};
+use crate::foo::{Greeter, Shape, Speak};
+
+/// Builds the database from the environment.
+#[config::section]
+fn database(env: &Env) -> Database {
+    let mut database = Database::from_env(env);
+    database.add_connection("sqlite", ConnectionConfig::new("sqlite://")).apply_env(env);
+    database
+}
+
+fn shout(speaker: &impl Speak) {
+    speaker.speak();
+}
+
+fn main() {
+    let greeter = Greeter::new("Ann");
+    greeter.loud();
+    let shape = Shape::Circle;
+    let maybe = Some(greeter);
+    let name = maybe.unwrap().name;
+    println!("{name}");
+    let total = core_lib::sum(1, 2);
+    shout(&Greeter::new("Bo"));
+}
+"#;
+
+const RUST_FOO: &str = r#"/// Says hello.
+pub struct Greeter {
+    /// Who to greet.
+    pub name: String,
+}
+
+impl Greeter {
+    /// A greeter for `name`.
+    pub fn new(name: &str) -> Self {
+        Greeter { name: name.to_string() }
+    }
+}
+
+pub trait Speak {
+    fn speak(&self);
+    fn loud(&self) {}
+}
+
+impl Speak for Greeter {
+    fn speak(&self) {}
+}
+
+pub enum Shape {
+    Circle,
+    Square,
+}
+
+mod inner {
+    pub fn helper() {}
+}
+"#;
+
+const RUST_DATABASE: &str = r#"/// A database and its connections.
+pub struct Database {
+    pub connections: Vec<ConnectionConfig>,
+}
+
+impl Database {
+    /// Reads `DB_*` from the environment.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let db = Database::from_env(&env);
+    /// ```
+    pub fn from_env<E>(env: &E) -> Self
+    where
+        E: ?Sized,
+    {
+        Database { connections: Vec::new() }
+    }
+
+    pub fn add_connection(&mut self, name: &str, config: ConnectionConfig) -> &mut Self {
+        self
+    }
+
+    pub fn apply_env<E>(&mut self, env: &E) -> &mut Self {
+        self
+    }
+}
+
+pub struct ConnectionConfig {
+    pub url: String,
+}
+
+impl ConnectionConfig {
+    pub fn new(url: &str) -> Self {
+        ConnectionConfig { url: url.to_string() }
+    }
+}
+"#;
+
+fn rust_world(tag: &str) -> RustWorld {
+    let sandbox = Sandbox::new(tag);
+    let home = std::env::temp_dir().join(format!(
+        "gitnoob-cargo-home-{tag}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let registry = home.join("cargo/registry/src/index.crates.io-0000000000000000");
+    let put_home = |path: &str, content: &str| {
+        let full = registry.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, content).unwrap();
+    };
+    put_home(
+        "laravel-0.3.0/Cargo.toml",
+        "[package]\nname = \"laravel\"\nversion = \"0.3.0\"\n\n[dependencies.laravel-macros]\nversion = \"=0.3.0\"\n",
+    );
+    put_home(
+        "laravel-0.3.0/src/lib.rs",
+        "//! A web framework.\n\npub mod config;\n",
+    );
+    put_home(
+        "laravel-0.3.0/src/config/mod.rs",
+        "pub use laravel_macros::section;\n\n/// The environment.\npub struct Env {}\n\nimpl Env {\n    pub fn get(&self, key: &str) -> Option<String> {\n        None\n    }\n}\n",
+    );
+    // An older copy the lock file does not name.
+    put_home(
+        "laravel-0.2.0/Cargo.toml",
+        "[package]\nname = \"laravel\"\nversion = \"0.2.0\"\n",
+    );
+    put_home("laravel-0.2.0/src/lib.rs", "pub mod old;\n");
+    put_home(
+        "laravel-macros-0.3.0/Cargo.toml",
+        "[package]\nname = \"laravel-macros\"\nversion = \"0.3.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    put_home(
+        "laravel-macros-0.3.0/src/lib.rs",
+        "/// Registers a config section.\n#[proc_macro_attribute]\npub fn section(attr: TokenStream, item: TokenStream) -> TokenStream {\n    item\n}\n",
+    );
+    let library = home.join("rust/library");
+    let put_lib = |path: &str, content: &str| {
+        let full = library.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, content).unwrap();
+    };
+    put_lib(
+        "core/src/lib.rs",
+        "pub mod option;\n#[macro_use]\nmod macros;\n",
+    );
+    put_lib(
+        "core/src/option.rs",
+        "pub enum Option<T> {\n    None,\n    Some(T),\n}\n\nimpl<T> Option<T> {\n    /// Returns the contained value.\n    pub fn unwrap(self) -> T {\n        loop {}\n    }\n}\n",
+    );
+    put_lib(
+        "core/src/macros/mod.rs",
+        "macro_rules! assert_eq {\n    () => {};\n}\n",
+    );
+    put_lib("alloc/src/lib.rs", "pub mod string;\n");
+    put_lib("alloc/src/string.rs", "pub struct String {}\n");
+    put_lib("std/src/lib.rs", "#[macro_use]\nmod macros;\n");
+    put_lib(
+        "std/src/macros.rs",
+        "/// Prints to the standard output.\nmacro_rules! println {\n    () => {};\n}\n",
+    );
+
+    put(
+        &sandbox,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"core-lib\"]\n",
+    );
+    put(
+        &sandbox,
+        "Cargo.lock",
+        r#"version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+ "core-lib",
+ "laravel",
+]
+
+[[package]]
+name = "core-lib"
+version = "0.1.0"
+
+[[package]]
+name = "laravel"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "laravel-macros",
+]
+
+[[package]]
+name = "laravel-macros"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#,
+    );
+    put(
+        &sandbox,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncore-lib = { path = \"../core-lib\" }\nlaravel = \"0.3\"\n",
+    );
+    put(&sandbox, "app/src/main.rs", RUST_MAIN);
+    put(&sandbox, "app/src/foo.rs", RUST_FOO);
+    put(
+        &sandbox,
+        "core-lib/Cargo.toml",
+        "[package]\nname = \"core-lib\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        &sandbox,
+        "core-lib/src/lib.rs",
+        "pub mod config;\n\n/// Adds two numbers.\npub fn sum(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    );
+    put(
+        &sandbox,
+        "core-lib/src/config/mod.rs",
+        "mod database;\n\npub use database::{ConnectionConfig, Database};\n",
+    );
+    put(&sandbox, "core-lib/src/config/database.rs", RUST_DATABASE);
+    sandbox.git(&["add", "--all"]);
+    sandbox.git(&["commit", "-q", "-m", "Workspace"]);
+    gitnoob_lib::cargo::set_homes(
+        &sandbox.root,
+        gitnoob_lib::cargo::Homes {
+            cargo_home: Some(home.join("cargo")),
+            rust_src: Some(library),
+        },
+    );
+    RustWorld { sandbox, home }
+}
+
+/// Where ⌘-click on the `nth` (from 0) `needle` in `text` goes, with
+/// `skip` characters into it: `(path, line)` of each target.
+fn rust_jump(
+    world: &RustWorld,
+    path: &str,
+    text: &str,
+    needle: &str,
+    nth: usize,
+    skip: usize,
+) -> Vec<(String, u32)> {
+    let at = text
+        .match_indices(needle)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{needle} #{nth} not in the text"))
+        .0
+        + skip;
+    let answer = gitnoob_lib::rustnav::definition(&world.sandbox.root, path, at as u32, Some(text))
+        .unwrap_or_else(|| panic!("no answer for {needle}"));
+    answer
+        .targets
+        .into_iter()
+        .map(|target| (target.path, target.line))
+        .collect()
+}
+
+fn line_of(text: &str, needle: &str) -> u32 {
+    let at = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle} not found"));
+    text[..at].matches('\n').count() as u32 + 1
+}
+
+#[test]
+fn rust_click_follows_modules_use_lines_and_workspace_crates() {
+    let world = rust_world("rust-click");
+    let main = "app/src/main.rs";
+    let db = "core-lib/src/config/database.rs";
+
+    // `mod foo;` is the file.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "foo;", 0, 1),
+        vec![("app/src/foo.rs".to_string(), 1)]
+    );
+    // A name in a `use` list, through `pub use` in the other crate.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "ConnectionConfig", 0, 2),
+        vec![(
+            db.to_string(),
+            line_of(RUST_DATABASE, "pub struct ConnectionConfig")
+        )]
+    );
+    // `crate::foo::Greeter` in a nested group.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "Greeter", 0, 1),
+        vec![(
+            "app/src/foo.rs".to_string(),
+            line_of(RUST_FOO, "pub struct Greeter")
+        )]
+    );
+    // `Type::assoc_fn` through the import, into the `impl` block.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "from_env", 0, 2),
+        vec![(db.to_string(), line_of(RUST_DATABASE, "pub fn from_env"))]
+    );
+    // A method chain: `add_connection` returns `&mut Self`.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "apply_env", 0, 2),
+        vec![(db.to_string(), line_of(RUST_DATABASE, "pub fn apply_env"))]
+    );
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "add_connection", 0, 2),
+        vec![(
+            db.to_string(),
+            line_of(RUST_DATABASE, "pub fn add_connection")
+        )]
+    );
+    // A parameter's use goes to the parameter.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "(env)", 0, 2),
+        vec![(main.to_string(), line_of(RUST_MAIN, "fn database("))]
+    );
+    // An enum variant.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "Circle", 0, 1),
+        vec![("app/src/foo.rs".to_string(), line_of(RUST_FOO, "Circle,"))]
+    );
+    // A trait's provided method, called on a type that implements the trait.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "loud()", 0, 1),
+        vec![("app/src/foo.rs".to_string(), line_of(RUST_FOO, "fn loud"))]
+    );
+    // A field, on what `unwrap()` gives back from `Some(greeter)`.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, ".name;", 0, 2),
+        vec![(
+            "app/src/foo.rs".to_string(),
+            line_of(RUST_FOO, "pub name: String")
+        )]
+    );
+    // A function of the sibling crate by its package name, hyphen and all.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "sum(1", 0, 1),
+        vec![("core-lib/src/lib.rs".to_string(), 4)]
+    );
+    // A trait method on `impl Speak`: the trait's and the implementation.
+    let both = rust_jump(&world, main, RUST_MAIN, "speak()", 0, 1);
+    assert_eq!(
+        both,
+        vec![
+            (
+                "app/src/foo.rs".to_string(),
+                line_of(RUST_FOO, "fn speak(&self);")
+            ),
+            (
+                "app/src/foo.rs".to_string(),
+                line_of(RUST_FOO, "fn speak(&self) {}")
+            ),
+        ]
+    );
+    // A definition's own name is left to the usages.
+    let at = RUST_MAIN.find("fn shout").unwrap() as u32 + 4;
+    assert!(
+        gitnoob_lib::rustnav::definition(&world.sandbox.root, main, at, Some(RUST_MAIN)).is_none()
+    );
+}
+
+#[test]
+fn rust_click_reaches_registry_crates_and_the_standard_library() {
+    let world = rust_world("rust-deps");
+    let main = "app/src/main.rs";
+    let laravel = "~cargo/laravel-0.3.0/src/config/mod.rs";
+
+    // `Env` in the signature: the crate the lock file names, not the older one.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "Env)", 0, 1),
+        vec![(laravel.to_string(), 4)]
+    );
+    // `config` in the attribute is the module, `section` the proc macro
+    // behind its `pub use`, in a crate laravel depends on.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "config::section", 0, 1),
+        vec![(laravel.to_string(), 1)]
+    );
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "section]", 0, 1),
+        vec![("~cargo/laravel-macros-0.3.0/src/lib.rs".to_string(), 3)]
+    );
+    // The prelude and the standard library's macros, from `rust-src`.
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "Some(", 0, 1),
+        vec![("~cargo/rust-core/src/option.rs".to_string(), 3)]
+    );
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "unwrap()", 0, 1),
+        vec![("~cargo/rust-core/src/option.rs".to_string(), 8)]
+    );
+    assert_eq!(
+        rust_jump(&world, main, RUST_MAIN, "println!", 0, 1),
+        vec![("~cargo/rust-std/src/macros.rs".to_string(), 2)]
+    );
+
+    // The window can read those files, read-only, and nothing beside them.
+    let read = edit::read_file_at(&world.sandbox.root, laravel).unwrap();
+    assert!(read.text.contains("pub struct Env"));
+    assert_eq!(read.readonly.as_deref(), Some("dependency"));
+    assert!(files::resolve(
+        &world.sandbox.root,
+        "~cargo/laravel-0.3.0/../laravel-0.2.0/src/lib.rs",
+        true
+    )
+    .is_err());
+    assert!(files::resolve(&world.sandbox.root, "~cargo/nothing-1.0.0/src/lib.rs", true).is_err());
+    assert!(edit::write_file(&world.sandbox.state(), laravel, "x", None, None).is_err());
+
+    // The file finder's dependencies hold the crates' sources.
+    let listed = files::dependency_files(&world.sandbox.root).unwrap();
+    assert!(listed.iter().any(|path| path == laravel), "{listed:?}");
+    assert!(listed
+        .iter()
+        .any(|path| path == "~cargo/rust-core/src/option.rs"));
+    assert!(!listed.iter().any(|path| path.contains("laravel-0.2.0")));
+}
+
+#[test]
+fn rust_click_reaches_git_and_path_dependencies() {
+    let world = rust_world("rust-git");
+    let checkout = world
+        .home
+        .join("cargo/git/checkouts/tower-1a2b3c4d5e6f7a8b/abcdef1/tower");
+    std::fs::create_dir_all(checkout.join("src")).unwrap();
+    std::fs::write(
+        checkout.join("Cargo.toml"),
+        "[package]\nname = \"tower\"\nversion = \"0.5.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(checkout.join("src/lib.rs"), "pub fn serve() {}\n").unwrap();
+    let outside = world.home.join("outside");
+    std::fs::create_dir_all(outside.join("src")).unwrap();
+    std::fs::write(
+        outside.join("Cargo.toml"),
+        "[package]\nname = \"outside\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(outside.join("src/lib.rs"), "\npub fn hello() {}\n").unwrap();
+    put(
+        &world.sandbox,
+        "app/Cargo.toml",
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ntower = {{ git = \"https://example.com/tower\" }}\noutside = {{ path = {:?} }}\n",
+            outside.to_string_lossy()
+        ),
+    );
+    let lock = std::fs::read_to_string(world.sandbox.root.join("Cargo.lock")).unwrap();
+    put(
+        &world.sandbox,
+        "Cargo.lock",
+        &format!(
+            "{lock}\n[[package]]\nname = \"tower\"\nversion = \"0.5.0\"\nsource = \"git+https://example.com/tower#abcdef1234567890\"\n"
+        ),
+    );
+    let code = "fn run() {\n    tower::serve();\n    outside::hello();\n}\n";
+    put(&world.sandbox, "app/src/run.rs", code);
+    assert_eq!(
+        rust_jump(&world, "app/src/run.rs", code, "serve", 0, 1),
+        vec![("~cargo/tower-abcdef1/src/lib.rs".to_string(), 1)]
+    );
+    assert_eq!(
+        rust_jump(&world, "app/src/run.rs", code, "hello", 0, 1),
+        vec![("~cargo/outside-path/src/lib.rs".to_string(), 2)]
+    );
+    let read = edit::read_file_at(&world.sandbox.root, "~cargo/tower-abcdef1/src/lib.rs").unwrap();
+    assert_eq!(read.text, "pub fn serve() {}\n");
+}
+
+#[test]
+fn rust_hover_shows_the_signature_its_impl_and_the_docs() {
+    let world = rust_world("rust-hover");
+    let state = world.sandbox.state();
+    let main = "app/src/main.rs";
+    let at = RUST_MAIN.find("from_env").unwrap() as u32 + 2;
+    let info = symbols::quick_info(&state, main, at, None)
+        .unwrap()
+        .expect("hover");
+    assert_eq!(info.name, "from_env");
+    assert_eq!(info.path, "core-lib/src/config/database.rs");
+    assert_eq!(info.container, "core_lib::config::database");
+    assert_eq!(
+        info.signature,
+        "impl Database\npub fn from_env<E>(env: &E) -> Self\nwhere\n    E: ?Sized,"
+    );
+    assert!(
+        info.doc.starts_with("Reads `DB_*` from the environment."),
+        "{}",
+        info.doc
+    );
+    assert!(info.doc.contains("# Examples"));
+
+    // Into a registry crate.
+    let at = RUST_MAIN.find("Env)").unwrap() as u32 + 1;
+    let info = symbols::quick_info(&state, main, at, None)
+        .unwrap()
+        .expect("hover");
+    assert_eq!(info.signature, "pub struct Env");
+    assert_eq!(info.doc, "The environment.");
+    assert_eq!(info.container, "laravel::config");
+
+    // A local: its type, worked out.
+    let at = RUST_MAIN.find("database.add").unwrap() as u32 + 2;
+    let info = symbols::quick_info(&state, main, at, None)
+        .unwrap()
+        .expect("hover");
+    assert_eq!(info.signature, "let mut database: Database");
+}
+
+#[test]
+fn rust_completion_offers_members_names_and_imports() {
+    let world = rust_world("rust-complete");
+    let root = &world.sandbox.root;
+    let main = "app/src/main.rs";
+
+    // After `.`: the fields and methods of the type the value has.
+    let typed = RUST_MAIN.replace("    database\n}", "    database.\n}");
+    let at = typed.find("database.\n}").unwrap() as u32 + "database.".len() as u32;
+    let list = complete::complete_members(root, main, at, &typed);
+    let names: Vec<&str> = list.items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(list.receiver.as_deref(), Some("Database"));
+    assert!(
+        names.contains(&"connections")
+            && names.contains(&"add_connection")
+            && names.contains(&"apply_env"),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&"from_env"),
+        "no associated functions after a dot"
+    );
+
+    // After `Type::`: the variants of an enum; after `crate::`: modules.
+    let typed = RUST_MAIN.replace("Shape::Circle;", "Shape::;");
+    let at = typed.find("Shape::;").unwrap() as u32 + "Shape::".len() as u32;
+    let list = complete::complete_members(root, main, at, &typed);
+    let names: Vec<&str> = list.items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, vec!["Circle", "Square"]);
+    let typed = RUST_MAIN.replace(
+        "let total = core_lib::sum(1, 2);",
+        "let total = core_lib::config::;",
+    );
+    let at = typed.find("config::;").unwrap() as u32 + "config::".len() as u32;
+    let list = complete::complete_members(root, main, at, &typed);
+    let names: Vec<&str> = list.items.iter().map(|item| item.name.as_str()).collect();
+    assert!(
+        names.contains(&"Database") && names.contains(&"ConnectionConfig"),
+        "{names:?}"
+    );
+
+    // Names in scope while a word is typed: locals, parameters, imports.
+    let at = RUST_MAIN.find("    database\n}").unwrap() as u32 + 6;
+    let found = complete::complete_symbols_at(root, "da", main, 40, &[], Some((at, RUST_MAIN)));
+    assert_eq!(
+        found.first().map(|item| (item.name.as_str(), item.kind)),
+        Some(("database", "variable"))
+    );
+    let found = complete::complete_symbols_at(root, "Gre", main, 40, &[], Some((at, RUST_MAIN)));
+    assert!(found.iter().any(|item| item.name == "Greeter"));
+
+    // A workspace type not imported yet gets its `use` line, in order.
+    let other = "use crate::foo::Shape;\n\nfn make() {\n    Greeter\n}\n";
+    put(&world.sandbox, "app/src/make.rs", other);
+    let insert =
+        complete::complete_import(root, "app/src/make.rs", other, "app/src/foo.rs", "Greeter")
+            .expect("an import");
+    assert_eq!(
+        (insert.offset, insert.text.as_str()),
+        (0, "use crate::foo::Greeter;\n")
+    );
+    assert!(
+        complete::complete_import(root, "app/src/make.rs", other, "app/src/foo.rs", "Shape")
+            .is_none()
+    );
+}
+
+#[test]
+fn rust_usages_of_a_method_are_the_calls_on_its_type() {
+    let world = rust_world("rust-usages");
+    let state = world.sandbox.state();
+    let line = line_of(RUST_FOO, "pub fn new");
+    let used = symbols::usages(&state, "new", Some("app/src/foo.rs"), Some("method"), Some(line)).unwrap();
+    let lines: Vec<(String, u32)> = used
+        .definite
+        .iter()
+        .map(|one| (one.path.clone(), one.line))
+        .collect();
+    // `Greeter::new` twice; `ConnectionConfig::new` is another type's.
+    assert_eq!(
+        lines,
+        vec![
+            ("app/src/main.rs".to_string(), line_of(RUST_MAIN, "Greeter::new(\"Ann\")")),
+            ("app/src/main.rs".to_string(), line_of(RUST_MAIN, "shout(&Greeter")),
+        ]
+    );
+    // `Vec::new()` cannot be told apart without the standard library's
+    // `Vec`, so it is only possible.
+    let possible: Vec<&str> = used.possible.iter().map(|one| one.path.as_str()).collect();
+    assert_eq!(possible, vec!["core-lib/src/config/database.rs"]);
+}
+
+#[test]
+fn rust_symbol_search_names_methods_by_their_type() {
+    let world = rust_world("rust-symbols");
+    let state = world.sandbox.state();
+    let found = symbols::find_symbols(&state, "Database::from", 20).unwrap();
+    assert_eq!(
+        found.first().map(|one| one.name.as_str()),
+        Some("Database::from_env")
+    );
+    let found = symbols::find_symbols(&state, "helper", 20).unwrap();
+    let helper = found
+        .iter()
+        .find(|one| one.name == "helper")
+        .expect("helper");
+    assert_eq!(helper.kind, "function");
 }

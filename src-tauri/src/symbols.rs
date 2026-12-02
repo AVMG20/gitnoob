@@ -57,6 +57,10 @@ pub const MAX_FILE: u64 = 1024 * 1024;
 /// How many usages or definitions a popup is given at most.
 const MAX_LOCATIONS: usize = 300;
 
+/// Up to how many calls of a Rust function are each asked where they go
+/// before the list is shown; past that they are listed by name.
+const RUST_CHECKED_USAGES: usize = 120;
+
 // --- languages ---------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -579,6 +583,13 @@ fn symbols_in(path: &str, text: &str) -> Parsed {
         };
         seen.insert(key, found.len());
         starts.push(name.start_byte());
+        // A Rust method is filed under the type its `impl` block is for, so
+        // the symbol search can show `Database::from_env`.
+        let owner = if definition && lang == Lang::Rust && kind == "method" {
+            crate::rustnav::impl_owner(node, &source).map(String::into_boxed_str)
+        } else {
+            None
+        };
         found.push(Symbol {
             name: word.to_string(),
             kind,
@@ -595,7 +606,7 @@ fn symbols_in(path: &str, text: &str) -> Parsed {
             public,
             entry,
             block: (lines.at(node.start_byte()).2, lines.at(node.end_byte()).2),
-            via: None,
+            via: owner,
             hook,
         });
     }
@@ -606,7 +617,9 @@ fn symbols_in(path: &str, text: &str) -> Parsed {
         _ => receivers::Found::default(),
     };
     for (symbol, start) in found.iter_mut().zip(&starts) {
-        symbol.via = walked.via.remove(start);
+        if let Some(via) = walked.via.remove(start) {
+            symbol.via = Some(via);
+        }
     }
     for extra in walked.extra {
         if seen.contains_key(&(extra.start, extra.end, false)) {
@@ -739,6 +752,19 @@ fn hook_of(lang: Lang, path: &str, node: Node, name: &str, source: &str) -> Hook
 fn refine_kind(lang: Lang, node: Node, kind: &'static str) -> &'static str {
     match (lang, node.kind()) {
         (Lang::Php, "method_declaration") => "method",
+        // Rust's tags query calls every function in a `{ }` list a method,
+        // the ones in an inline `mod x { }` too.
+        (Lang::Rust, "function_item") if kind == "method" => {
+            let in_module = node
+                .parent()
+                .and_then(|list| list.parent())
+                .is_some_and(|owner| owner.kind() == "mod_item");
+            if in_module {
+                "function"
+            } else {
+                kind
+            }
+        }
         (Lang::Python, "function_definition") => {
             let in_class = node
                 .parent()
@@ -1871,6 +1897,209 @@ pub fn definitions(
     Ok(out)
 }
 
+/// What the editor shows when the pointer rests on a name: where it is
+/// defined, the definition's header and the doc comment over it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct QuickInfo {
+    pub name: String,
+    pub kind: &'static str,
+    pub path: String,
+    pub line: u32,
+    /// The definition's first lines, up to where its body starts, with the
+    /// indentation they share taken off.
+    pub signature: String,
+    /// The doc comment over it without its `/**`, `*` and `///` markers, or a
+    /// Python docstring. Empty when there is none.
+    pub doc: String,
+    /// How many definitions the name has. The one shown is in the same file
+    /// when there is one there, else the first.
+    pub count: u32,
+    /// Where it lives, when the language says: `laravel::config::database`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub container: String,
+}
+
+/// The most lines a header or a doc comment is allowed.
+const SIGNATURE_LINES: usize = 8;
+const DOC_LINES: usize = 40;
+
+/// The header of the definition on line `line` (1-based) of `lines`: from
+/// that line to the one its body opens on, or the one that ends it.
+fn signature_at(lines: &[&str], line: usize) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for text in lines.iter().skip(line.saturating_sub(1)).take(SIGNATURE_LINES) {
+        let trimmed = text.trim_end();
+        if let Some(open) = trimmed.find('{') {
+            let head = trimmed[..open].trim_end();
+            if !head.trim().is_empty() {
+                out.push(head);
+            }
+            break;
+        }
+        out.push(trimmed);
+        if trimmed.ends_with(';') || trimmed.ends_with(':') || trimmed.ends_with("=>") {
+            break;
+        }
+    }
+    let indent = out
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.len() - text.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    out.iter()
+        .map(|text| text.get(indent..).unwrap_or(text.trim_start()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The doc comment directly over line `line` (1-based), past any attributes
+/// and decorators between the two, or a Python docstring just under it.
+fn doc_at(lines: &[&str], line: usize, signature_lines: usize) -> String {
+    let at = line.saturating_sub(1);
+    let mut above = at;
+    // `#[Route(…)]`, `@Component(…)`, `#[derive(…)]`: part of the definition.
+    while above > 0 {
+        let text = lines[above - 1].trim();
+        if text.starts_with("#[") || (text.starts_with('@') && !text.starts_with("@param")) {
+            above -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    if above > 0 && lines[above - 1].trim_end().ends_with("*/") {
+        let mut start = above - 1;
+        while start > 0 && !lines[start].trim_start().starts_with("/*") && above - start < DOC_LINES {
+            start -= 1;
+        }
+        if !lines[start].trim_start().starts_with("/**") {
+            return String::new();
+        }
+        for text in &lines[start..above] {
+            let text = text.trim();
+            let text = text.strip_prefix("/**").unwrap_or(text);
+            let text = text.strip_suffix("*/").unwrap_or(text).trim_end();
+            let text = text.trim_start();
+            let text = text.strip_prefix('*').map(|rest| rest.strip_prefix(' ').unwrap_or(rest)).unwrap_or(text);
+            kept.push(text.to_string());
+        }
+    } else {
+        // `///`, `//!` and `//` lines (Rust, Go), or `#` lines (Python, shell).
+        let mut start = above;
+        while start > 0 && above - start < DOC_LINES {
+            let text = lines[start - 1].trim_start();
+            if text.starts_with("//") || (text.starts_with('#') && !text.starts_with("#[")) {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        for text in &lines[start..above] {
+            let text = text.trim_start();
+            let text = text
+                .trim_start_matches("///")
+                .trim_start_matches("//!")
+                .trim_start_matches("//")
+                .trim_start_matches('#');
+            kept.push(text.strip_prefix(' ').unwrap_or(text).trim_end().to_string());
+        }
+        if kept.is_empty() {
+            // A Python docstring: the first thing in the body.
+            let body = at + signature_lines;
+            if let Some(first) = lines.get(body).map(|text| text.trim_start()) {
+                for quote in ["\"\"\"", "'''"] {
+                    let Some(rest) = first.strip_prefix(quote) else { continue };
+                    if let Some(end) = rest.find(quote) {
+                        kept.push(rest[..end].trim().to_string());
+                        break;
+                    }
+                    kept.push(rest.trim().to_string());
+                    for text in lines.iter().skip(body + 1).take(DOC_LINES) {
+                        if let Some(end) = text.find(quote) {
+                            kept.push(text[..end].trim().to_string());
+                            break;
+                        }
+                        kept.push(text.trim().to_string());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    while kept.first().is_some_and(|text| text.is_empty()) {
+        kept.remove(0);
+    }
+    while kept.last().is_some_and(|text| text.is_empty()) {
+        kept.pop();
+    }
+    kept.join("\n")
+}
+
+/// The quick info for the name at `offset` (UTF-16) in `path`: the
+/// definition's header and doc comment, read from `text` when it is in this
+/// file and from disk when it is in another. None for anything that is not a
+/// name with a definition in the repository.
+pub fn quick_info(
+    state: &AppState,
+    path: &str,
+    offset: u32,
+    text: Option<&str>,
+) -> Result<Option<QuickInfo>, String> {
+    // Rust through its module tree and types, into crates outside the work
+    // tree too; the index by name when that finds nothing.
+    if lang_of(path) == Some(Lang::Rust) {
+        let root = state.path()?;
+        let current = current_text(&root, path, text)?;
+        if let Some(info) = crate::rustnav::quick_info(&root, path, offset, Some(&current)) {
+            return Ok(Some(QuickInfo {
+                name: info.name,
+                kind: info.kind,
+                path: info.path,
+                line: info.line,
+                signature: info.signature,
+                doc: info.doc,
+                count: info.count,
+                container: info.container,
+            }));
+        }
+    }
+    let Some(at) = symbol_at(state, path, offset, text)? else {
+        return Ok(None);
+    };
+    let root = state.path()?;
+    let (place, line, kind, count) = if at.definition {
+        (path.to_string(), at.line, at.kind, 1)
+    } else {
+        let found = definitions(state, &at.name, Some(path), Some(at.shape))?;
+        let Some(pick) = found.iter().find(|one| one.path == path).or(found.first()) else {
+            return Ok(None);
+        };
+        (pick.path.clone(), pick.line, pick.kind, found.len() as u32)
+    };
+    let source = if place == path {
+        current_text(&root, path, text)?
+    } else {
+        current_text(&root, &place, None)?
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    if line == 0 || line as usize > lines.len() {
+        return Ok(None);
+    }
+    let signature = signature_at(&lines, line as usize);
+    let doc = doc_at(&lines, line as usize, signature.lines().count().max(1));
+    Ok(Some(QuickInfo {
+        name: at.name,
+        kind,
+        path: place,
+        line,
+        signature,
+        doc,
+        count,
+        container: String::new(),
+    }))
+}
+
 /// A definition the search window's Symbols mode found.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct FoundSymbol {
@@ -1923,17 +2152,36 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
     // letters worked out, only for the few that are kept. A one-letter query
     // matches most of an index of hundreds of thousands of names.
     let mut scored: Vec<(u32, &String, &Symbol, Option<Vec<u32>>)> = Vec::new();
+    // A Rust method reads `Database::from_env`, and matches that way too.
+    let shown = |symbol: &Symbol| -> String {
+        match (&symbol.via, symbol.kind) {
+            (Some(owner), "method") => format!("{owner}::{}", symbol.name),
+            _ => symbol.name.clone(),
+        }
+    };
     for (path, held) in index.files.iter() {
         for symbol in &held.symbols {
             if !symbol.definition || !FINDABLE.contains(&symbol.kind) {
                 continue;
             }
+            let label = if held.family == Family::Rust {
+                shown(symbol)
+            } else {
+                symbol.name.clone()
+            };
             let shaped = if capitals {
-                files::initials(&symbol.name, query)
+                files::initials(&label, query).or_else(|| {
+                    // Matched in the name alone: marked where it is in the label.
+                    let shift = (label.chars().count() - symbol.name.chars().count()) as u32;
+                    files::initials(&symbol.name, query)
+                        .map(|(tier, at)| (tier, at.into_iter().map(|i| i + shift).collect()))
+                })
             } else {
                 None
             };
-            let fuzzy = pattern.score(Utf32Str::new(&symbol.name, &mut buffer), &mut matcher);
+            let fuzzy = pattern
+                .score(Utf32Str::new(&label, &mut buffer), &mut matcher)
+                .or_else(|| pattern.score(Utf32Str::new(&symbol.name, &mut buffer), &mut matcher));
             let score = match (&shaped, fuzzy) {
                 (Some((tier, _)), fuzzy) => tier * 100_000 + fuzzy.unwrap_or(0).min(99_999),
                 (None, Some(score)) => score.min(99_999),
@@ -1968,10 +2216,15 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
     Ok(scored
         .into_iter()
         .map(|(_, path, symbol, shaped)| {
+            let label = if lang_of(path) == Some(Lang::Rust) {
+                shown(symbol)
+            } else {
+                symbol.name.clone()
+            };
             let indices = shaped.unwrap_or_else(|| {
                 let mut indices = Vec::new();
                 pattern.indices(
-                    Utf32Str::new(&symbol.name, &mut buffer),
+                    Utf32Str::new(&label, &mut buffer),
                     &mut matcher,
                     &mut indices,
                 );
@@ -1980,7 +2233,7 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
                 indices
             });
             FoundSymbol {
-                name: symbol.name.clone(),
+                name: label,
                 kind: symbol.kind,
                 path: path.clone(),
                 line: symbol.line,
@@ -2469,6 +2722,34 @@ pub fn usages_in(
         judged
             .found
             .sort_by(|a, b| (a.0, a.1.line, a.1.column).cmp(&(b.0, b.1.line, b.1.column)));
+        // Rust: each call asked where it goes (rustnav.rs), so `new()` on
+        // another type is not a usage, and one whose receiver cannot be
+        // worked out is only possible. Only for a list a person will read.
+        if family == Family::Rust
+            && matches!(def.kind, "method" | "function")
+            && judged.found.len() <= RUST_CHECKED_USAGES
+        {
+            let current = parsed.source.as_str();
+            judged.found = judged
+                .found
+                .into_iter()
+                .filter_map(|(path, symbol, _)| {
+                    let text = (path == from).then_some(current);
+                    match crate::rustnav::definition(&root, path, symbol.from + 1, text) {
+                        Some(answer) if !answer.targets.is_empty() => answer
+                            .targets
+                            .iter()
+                            .any(|target| target.path == from && target.line == def.line)
+                            .then_some((path, symbol, Verdict::Definite)),
+                        // A bare `foo()` nothing could follow stays a usage
+                        // by name, as before; `x.foo()` and `T::foo()` become
+                        // possible.
+                        _ if symbol.shape == Shape::Plain => Some((path, symbol, Verdict::Definite)),
+                        _ => Some((path, symbol, Verdict::Possible)),
+                    }
+                })
+                .collect();
+        }
         let mut list = UsageList {
             framework: judged.framework,
             owner: judged.owner.map(str::to_string),

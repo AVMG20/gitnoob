@@ -206,12 +206,21 @@ export function toggleSource(mode: 'text' | 'files', which: 'ignored' | 'deps') 
  * open mode will want them, so the first search does not wait for the walk.
  */
 export function prepareSources() {
+  // A folder picked to search inside is read whole: the list it comes from
+  // is wanted whatever the toggles say.
+  const scope = search.mode === 'text' ? search.text.scope : ''
+  const inDeps = !!scope && scopeInDependency(scope)
   const wanted =
     search.mode === 'text'
-      ? { ignored: search.text.ignored, dependencies: search.text.deps }
+      ? { ignored: search.text.ignored || (!!scope && !inDeps), dependencies: search.text.deps || inDeps }
       : { ignored: search.files.ignored, dependencies: search.files.deps }
   if (!wanted.ignored && !wanted.dependencies) return
   void invoke('search_prepare', wanted).catch(() => undefined)
+}
+
+/** Whether a folder picked to search inside is vendor/ or node_modules/, or in one. */
+export function scopeInDependency(scope: string) {
+  return DEPENDENCY.test(`${scope.replace(/\/+$/, '')}/`)
 }
 
 /**

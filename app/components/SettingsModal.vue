@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { CODE_FONT_DEFAULT, CODE_FONT_MAX, CODE_FONT_MIN, codeFontSize, setCodeFont } from '~/composables/useCodeFont'
+import {
+  CODE_FONT_DEFAULT,
+  CODE_FONT_FACE_DEFAULT,
+  CODE_FONT_MAX,
+  CODE_FONT_MIN,
+  CODE_FONTS,
+  codeFontSize,
+  setCodeFont
+} from '~/composables/useCodeFont'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Boxes,
@@ -545,6 +553,36 @@ async function pickModel(id: string) {
 async function patchGlobal(patch: Record<string, unknown>) {
   if (!config.settings.value) return
   await config.updateGlobal((settings) => ({ ...settings, ...patch }))
+}
+
+// --- the face code is set in
+//
+// One of the bundled faces, the system's monospace, or the name of a font on
+// this machine, typed in. "Another font…" shows the box; the name is saved
+// when the box is left.
+const pickingOtherFace = ref(false)
+const knownFace = (face: string | undefined) => CODE_FONTS.some((one) => one.id === (face || CODE_FONT_FACE_DEFAULT))
+const faceChoice = computed(() => {
+  const face = config.settings.value?.code_font
+  return pickingOtherFace.value || !knownFace(face) ? 'other' : face || CODE_FONT_FACE_DEFAULT
+})
+const otherFace = computed(() => {
+  const face = config.settings.value?.code_font
+  return knownFace(face) ? '' : (face ?? '')
+})
+
+function pickFace(value: string) {
+  if (value === 'other') {
+    pickingOtherFace.value = true
+    return
+  }
+  pickingOtherFace.value = false
+  void patchGlobal({ code_font: value })
+}
+
+function nameFace(value: string) {
+  const name = value.trim()
+  if (name && name !== config.settings.value?.code_font) void patchGlobal({ code_font: name })
 }
 
 /**
@@ -1661,6 +1699,61 @@ onMounted(async () => {
             {{ keyLabel(keysFor('editor.fontBigger')) }} and {{ keyLabel(keysFor('editor.fontSmaller')) }}
             over code change it too; elsewhere they zoom the whole window.
           </p>
+
+          <label class="field">
+            <span class="label">Code font</span>
+            <select data-setting="code-font" :value="faceChoice" @change="pickFace(($event.target as HTMLSelectElement).value)">
+              <option v-for="face in CODE_FONTS" :key="face.id" :value="face.id">{{ face.label }}</option>
+              <option value="other">Another font…</option>
+            </select>
+          </label>
+          <label v-if="faceChoice === 'other'" class="field">
+            <span class="label">Font name</span>
+            <input
+              data-setting="code-font-name"
+              type="text"
+              spellcheck="false"
+              placeholder="Iosevka, Cascadia Code…"
+              :value="otherFace"
+              @change="nameFace(($event.target as HTMLInputElement).value)"
+            />
+          </label>
+          <p class="hint faint no-top">
+            JetBrains Mono and Fira Code come with the app. Another font has to be installed on this
+            machine; where it is not, code falls back to the system's monospace.
+          </p>
+
+          <label class="check">
+            <input
+              type="checkbox"
+              data-setting="code-ligatures"
+              :checked="config.settings.value?.code_ligatures === true"
+              @change="patchGlobal({ code_ligatures: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>
+              <strong>Ligatures</strong>
+              <span class="faint block">
+                <span class="mono">-&gt;</span>, <span class="mono">=&gt;</span> and
+                <span class="mono">!=</span> drawn as one sign, in the fonts that have them.
+              </span>
+            </span>
+          </label>
+
+          <label class="check">
+            <input
+              type="checkbox"
+              data-setting="show-whitespace"
+              :checked="config.settings.value?.show_whitespace === true"
+              @change="patchGlobal({ show_whitespace: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>
+              <strong>Show whitespace</strong>
+              <span class="faint block">
+                A dot for every space and a line for every tab. Spaces at the end of a line are marked
+                either way.
+              </span>
+            </span>
+          </label>
         </section>
 
         <section v-else-if="section === 'frameworks'" data-section="frameworks">

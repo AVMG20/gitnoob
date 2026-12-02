@@ -6,7 +6,7 @@ import { change } from '~/composables/useFileView'
 import FileIcon from '~/components/FileIcon.vue'
 import { useContextMenu, type MenuItem } from '~/composables/useContextMenu'
 import { keyLabel, keysFor, useShortcuts } from '~/composables/useShortcuts'
-import { useTabs, type Tab } from '~/composables/useTabs'
+import { closesOnBack, useTabs, type Tab } from '~/composables/useTabs'
 import { revealInFiles } from '~/composables/useFileTree'
 import { closeTabsSafely } from '~/composables/useFileEdit'
 import { isDependencyPath } from '~/composables/fileHeader'
@@ -59,7 +59,11 @@ function base(path: string) {
 
 function title(tab: Tab) {
   const where = (tab.commit ? ` at ${tab.commit.slice(0, 7)}` : '') + (isDependencyPath(tab.path) ? ' (dependency, read-only)' : '')
-  const how = tab.preview ? ' — preview, double-click to keep it' : ''
+  const how = closesOnBack(tab)
+    ? ' — opened by a jump: back closes it, double-click to keep it'
+    : tab.preview
+      ? ' — preview, double-click to keep it'
+      : ''
   return `${tab.path}${where}${how}\nMiddle-click or ⇧-click to close`
 }
 

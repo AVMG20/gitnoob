@@ -262,7 +262,8 @@ function draftKey(line: DiffLine) {
   background: var(--surface);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: 11px;
 }
 
@@ -273,10 +274,11 @@ function draftKey(line: DiffLine) {
   align-items: center;
   width: max-content;
   min-width: 100%;
-  height: var(--code-row, 18px);
-  font-family: var(--mono);
+  height: var(--code-row, 16px);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: var(--code-size, 12px);
-  line-height: var(--code-row, 18px);
+  line-height: var(--code-row, 16px);
   white-space: pre;
 }
 

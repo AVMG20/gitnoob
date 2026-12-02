@@ -61,6 +61,11 @@ pub struct Found {
 /// file): its folder has to exist and be inside, and the name itself cannot be
 /// `..` or `.git`.
 pub fn resolve(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf, String> {
+    // `~cargo/serde-1.0.219/src/lib.rs`: a crate's source outside the work
+    // tree, only for crates this work tree's manifests lead to (cargo.rs).
+    if let Some(found) = crate::cargo::resolve_virtual(root, relative) {
+        return found;
+    }
     let given = Path::new(relative);
     if given.is_absolute()
         || given
@@ -729,6 +734,9 @@ fn walk_dependencies(key: &Path) -> Walked {
                 .filter(|path| listed.binary_search(path).is_err()),
         );
     }
+    // The Rust crates the project depends on, as `~cargo/<crate>/…` (cargo.rs).
+    let room = MAX_DEPENDENCY_FILES.saturating_sub(paths.len());
+    paths.extend(crate::cargo::dependency_sources(key, room));
     paths.sort();
     Walked {
         paths: Arc::new(paths),
@@ -857,7 +865,7 @@ fn walk_ignored(key: &Path) -> Walked {
 /// root, or is one of them.
 pub fn in_dependency(relative: &str) -> bool {
     let first = relative.trim_matches('/').split('/').next().unwrap_or("");
-    DEPENDENCY_DIRS.contains(&first)
+    DEPENDENCY_DIRS.contains(&first) || first == crate::cargo::VIRTUAL
 }
 
 /// Whether git ignores what is in a folder: the folder itself (`/vendor/`),
@@ -886,6 +894,54 @@ pub fn files_under(
     let Some(mut paths) = walk_everything(&key, &dir, MAX_DEPENDENCY_FILES, stop) else {
         return Ok(None);
     };
+    paths.sort();
+    Ok(Some(paths))
+}
+
+/// What git ignores inside one folder of the project (`app` holding
+/// `app/etc/env.php`), for a search kept to that folder when the kept list of
+/// ignored files is not there yet or stopped at its cap. The same files that
+/// list would give for the folder: build output and project files left out.
+/// `None` when `stop` said to give up.
+pub fn ignored_under(
+    root: &Path,
+    relative: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<String>>, String> {
+    let key = canonical(root)?;
+    let dir = resolve(&key, relative, true)?;
+    if !dir.is_dir() {
+        return Err(format!("{relative} is not a folder"));
+    }
+    let listed = all_files(root)?;
+    let mut paths = Vec::new();
+    let walk = WalkBuilder::new(&dir)
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(|entry| {
+            let name = entry.file_name();
+            name != ".git" && (entry.depth() == 0 || !BUILD_DIRS.iter().any(|build| name == *build))
+        })
+        .build();
+    for (seen, entry) in walk.filter_map(Result::ok).enumerate() {
+        if seen % 1024 == 0 && seen > 0 && stop() {
+            return Ok(None);
+        }
+        if paths.len() >= MAX_IGNORED_FILES {
+            break;
+        }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(inner) = entry.path().strip_prefix(&key) else {
+            continue;
+        };
+        let path = slashed(inner);
+        if in_dependency(&path) || listed.binary_search(&path).is_ok() {
+            continue;
+        }
+        paths.push(path);
+    }
     paths.sort();
     Ok(Some(paths))
 }

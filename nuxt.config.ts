@@ -2,7 +2,16 @@ export default defineNuxtConfig({
   // Tauri serves the built files from disk, so there is no server to render on.
   ssr: false,
   devtools: { enabled: false },
-  css: ['@fontsource-variable/inter', '~/assets/css/main.css', '~/assets/css/file-icons.css'],
+  css: [
+    '@fontsource-variable/inter',
+    // The code fonts: JetBrains Mono by default, Fira Code to pick in Settings
+    // → Editor. Bundled, so code looks the same on every machine.
+    '@fontsource-variable/jetbrains-mono',
+    '@fontsource-variable/jetbrains-mono/wght-italic.css',
+    '@fontsource-variable/fira-code',
+    '~/assets/css/main.css',
+    '~/assets/css/file-icons.css'
+  ],
   app: {
     head: {
       title: 'gitnoob',

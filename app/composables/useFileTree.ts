@@ -22,6 +22,9 @@ export interface TreeSession {
   scroll: number
   /** A file to bring into view: the one just opened, or one asked for. */
   reveal: { path: string; seq: number } | null
+  /** The last `reveal` the tree acted on, so showing the tree again does not
+      open the same folders a second time. */
+  revealDone: number
 }
 
 // Plain maps of reactive values: creating a project's entry on first look is
@@ -33,7 +36,8 @@ const nowhere: TreeSession = reactive({
   filter: '',
   open: {},
   scroll: 0,
-  reveal: null
+  reveal: null,
+  revealDone: 0
 })
 let revealSeq = 0
 
@@ -48,7 +52,8 @@ export function treeSession(): TreeSession {
       filter: '',
       open: {},
       scroll: 0,
-      reveal: null
+      reveal: null,
+      revealDone: 0
     }) as TreeSession
     sessions.set(path, found)
   }
@@ -57,20 +62,23 @@ export function treeSession(): TreeSession {
 
 /**
  * How the tree is drawn, the same in every project and kept across restarts:
- * whether what git ignores is listed.
+ * whether what git ignores is listed, and whether the tree follows the tab on
+ * screen ("Always select opened file", off unless asked for, as in PhpStorm).
  */
 export interface TreeView {
   showIgnored: boolean
+  selectOpened: boolean
 }
 
 const VIEW_KEY = 'gitnoob.filesView'
 
 function readView(): TreeView {
-  const fallback: TreeView = { showIgnored: true }
+  const fallback: TreeView = { showIgnored: true, selectOpened: false }
   try {
     const saved = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null') as Partial<TreeView> | null
     return {
-      showIgnored: typeof saved?.showIgnored === 'boolean' ? saved.showIgnored : true
+      showIgnored: typeof saved?.showIgnored === 'boolean' ? saved.showIgnored : true,
+      selectOpened: typeof saved?.selectOpened === 'boolean' ? saved.selectOpened : false
     }
   } catch {
     return fallback
@@ -103,6 +111,25 @@ export function ancestors(path: string): string[] {
  * null: ⌘⇧F then searches inside it.
  */
 export const treeFolder = reactive({ dir: null as string | null })
+
+/**
+ * The folder ⌘⇧F searches inside for a row of the Files tree. A folder is
+ * itself. A file in a dependency is its package (`vendor/magento/module-catalog`,
+ * `node_modules/@vue/runtime-core`) and a file git ignores the folder it is
+ * in, since a search of the whole project leaves both out. Any other file is
+ * null: the whole project is searched, and that has it already.
+ */
+export function searchFolderOf(path: string, dir: boolean, ignored: boolean): string | null {
+  if (dir) return path
+  const parts = path.split('/')
+  if (parts.length < 2) return null
+  if (parts[0] === 'vendor' || parts[0] === 'node_modules') {
+    // vendor/<vendor>/<package>, node_modules/<package> or node_modules/@scope/<package>.
+    const depth = parts[0] === 'vendor' || parts[1]!.startsWith('@') ? 3 : 2
+    return parts.slice(0, Math.min(depth, parts.length - 1)).join('/')
+  }
+  return ignored ? parts.slice(0, -1).join('/') : null
+}
 
 /** Switches the sidebar to the files and brings one of them into view. */
 export function revealInFiles(path: string) {
@@ -225,5 +252,7 @@ export function resetFileTree() {
   nowhere.open = {}
   nowhere.scroll = 0
   treeView.showIgnored = true
+  treeView.selectOpened = false
   nowhere.reveal = null
+  nowhere.revealDone = 0
 }

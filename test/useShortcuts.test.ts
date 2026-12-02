@@ -148,3 +148,32 @@ describe('a tip about a key that was moved', () => {
 function row_default(id: string) {
   return SHORTCUTS.find((one) => one.id === id)!.keys
 }
+
+describe('the editor’s own keys', () => {
+  const editorRows = SHORTCUTS.filter((one) => one.group === 'In the editor')
+
+  it('are listed under their own heading', () => {
+    expect(editorRows.map((one) => one.id)).toEqual(
+      expect.arrayContaining(['editor.fold', 'editor.selectNext', 'editor.grow', 'editor.duplicate', 'editor.comment'])
+    )
+  })
+
+  it('clash with nothing live while the caret is in the editor', () => {
+    for (const row of editorRows) {
+      const keys = keysFor(row.id)
+      if (!keys || /click|drag|^Home$/.test(keys)) continue
+      expect(clashFor(row, keys)?.id, `${row.id} on ${keys}`).toBeUndefined()
+    }
+  })
+
+  it('are told apart from the app’s keys over an open file when one is moved onto them', () => {
+    const fold = SHORTCUTS.find((one) => one.id === 'editor.fold')!
+    expect(clashFor(fold, keysFor('file.jump'))?.id).toBe('file.jump')
+    expect(clashFor(fold, keysFor('editor.comment'))?.id).toBe('editor.comment')
+  })
+
+  it('keep ⌥↑/↓, ⌘D and ⌘[ for what the app has them for', () => {
+    const taken = ['alt+ArrowUp', 'alt+ArrowDown', 'mod+d', 'mod+[', 'mod+]', 'mod+=', 'mod+-']
+    for (const row of editorRows) expect(taken).not.toContain(keysFor(row.id))
+  })
+})

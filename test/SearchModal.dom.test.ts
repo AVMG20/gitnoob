@@ -235,7 +235,7 @@ describe("searching inside files", () => {
     expect(w.findAll(".item")).toHaveLength(0);
   });
 
-  it("opens the hit under the cursor at its line on ↵, pinned and on the history, and closes", async () => {
+  it("opens the hit under the cursor at its line on ↵, as a jump and on the history, and closes", async () => {
     openTab({ path: "README.md", mode: "file" });
     const w = await show();
     await w.find('.search input[type="text"]').setValue("total");
@@ -257,7 +257,8 @@ describe("searching inside files", () => {
     await flushPromises();
     const tab = tabs.state.tabs.find((one) => one.path === "app/Cart.php")!;
     expect(tabs.state.active).toBe(tab.id);
-    expect(tab.preview).toBe(false);
+    // A jump's tab: back closes it again unless it is kept or changed.
+    expect(tab).toMatchObject({ preview: true, jumped: true });
     expect(tab.line).toBe(9);
     expect(tabs.state.landing).toMatchObject({ tab: tab.id, line: 9 });
     expect(tabs.state.back.at(-1)?.path).toBe("README.md");

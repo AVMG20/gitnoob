@@ -770,9 +770,7 @@ watch(() => diffMode.blame, () => loadBlame())
  * changes that are nowhere near the part of the file being looked at.
  */
 const marks = computed(() => {
-  if (editing.value) {
-    return fileMarks(markedLines(editorText.value ?? text.value, headDiff.value?.hunks ?? []))
-  }
+  if (editing.value) return []
   if (diffMode.mode === 'file') return fileMarks(markedLines(text.value, diff.value?.hunks ?? []))
   const laid = diffRows(diff.value?.hunks ?? [])
   return patchMarks(laid.rows, laid.height)
@@ -1675,7 +1673,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
           @blur="asking = false"
         />
       </div>
-      <ChangeRuler :container="editing ? editorScroller : body" :marks="marks" />
+      <!-- The editor draws its own strip, with its find hits and the uses of
+           the name at the caret on it as well. -->
+      <ChangeRuler v-if="!editing" :container="body" :marks="marks" />
     </div>
   </section>
 </template>

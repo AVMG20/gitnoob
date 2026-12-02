@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod avatar;
 pub mod blame;
+pub mod cargo;
 pub mod complete;
 pub mod config;
 pub mod conflict;
@@ -30,6 +31,7 @@ pub mod refs;
 pub mod remote;
 pub mod review;
 pub mod rewrite;
+pub mod rustnav;
 pub mod search;
 pub mod sign;
 pub mod ssh;
@@ -452,6 +454,20 @@ async fn dependency_definition(
     blocking(move || deps::dependency_definition(&root, &path, offset, text.as_deref())).await
 }
 
+/// Where ⌘-click on a Rust name goes: worked out from the module tree, the
+/// `use` lines, the types the code declares and the crates cargo fetched
+/// (rustnav.rs). `None` leaves it to the index.
+#[tauri::command]
+async fn rust_definition(
+    path: String,
+    offset: u32,
+    text: Option<String>,
+    state: Aimed,
+) -> Result<Option<rustnav::Answer>, String> {
+    let root = state.path()?;
+    blocking(move || Ok(rustnav::definition(&root, &path, offset, text.as_deref()))).await
+}
+
 /// The framework the open repository uses, for the chip in the title bar;
 /// `None` when there is none or framework support is off.
 #[tauri::command]
@@ -559,16 +575,19 @@ async fn complete_symbols(
     path: String,
     limit: Option<usize>,
     changed: Option<Vec<String>>,
+    offset: Option<u32>,
+    text: Option<String>,
     state: Aimed,
 ) -> Result<Vec<symbols::Completion>, String> {
     let root = state.path()?;
     tauri::async_runtime::spawn_blocking(move || {
-        complete::complete_symbols(
+        complete::complete_symbols_at(
             &root,
             &prefix,
             &path,
             limit.unwrap_or(40),
             &changed.unwrap_or_default(),
+            offset.zip(text.as_deref()),
         )
     })
     .await
@@ -627,6 +646,18 @@ async fn symbol_at(
     state: Aimed,
 ) -> Result<Option<symbols::SymbolAt>, String> {
     blocking(move || symbols::symbol_at(&state, &path, offset, text.as_deref())).await
+}
+
+/// The definition of the name at a UTF-16 offset, for the editor's hover:
+/// its header and the doc comment over it.
+#[tauri::command]
+async fn quick_info(
+    path: String,
+    offset: u32,
+    text: Option<String>,
+    state: Aimed,
+) -> Result<Option<symbols::QuickInfo>, String> {
+    blocking(move || symbols::quick_info(&state, &path, offset, text.as_deref())).await
 }
 
 /// Where a name is defined, among files of the same language as `path`.
@@ -1638,6 +1669,8 @@ fn project_close(path: String, state: State<'_, AppState>) -> Result<config::Con
     }
     // Its code index is not watched any more, and would only go stale.
     symbols::forget(std::path::Path::new(&path));
+    cargo::forget(std::path::Path::new(&path));
+    rustnav::forget(std::path::Path::new(&path));
     Ok(state.config())
 }
 
@@ -2595,6 +2628,7 @@ pub fn run() {
             search_prepare,
             search_file,
             dependency_definition,
+            rust_definition,
             framework_info,
             framework_links,
             framework_complete,
@@ -2609,6 +2643,7 @@ pub fn run() {
             quit_guard,
             quit_heard,
             symbol_at,
+            quick_info,
             definitions,
             usages,
             unused_in,

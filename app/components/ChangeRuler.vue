@@ -28,6 +28,12 @@ const props = defineProps<{
   active?: number | null
   /** What the strip is pointing at, for the tooltip. */
   hint?: string
+  /**
+   * The height the marks are fractions of, when it is not the box's whole
+   * scroll height: the editor leaves room under the last line to scroll it up
+   * to the top, and that room is not part of the file.
+   */
+  extent?: number
 }>()
 
 const view = ref({ top: 0, height: 1 })
@@ -51,7 +57,7 @@ function remeasure() {
     metrics = { height: 0, view: 0 }
     return
   }
-  metrics = { height: box.scrollHeight, view: box.clientHeight }
+  metrics = { height: props.extent || box.scrollHeight, view: box.clientHeight }
   track()
 }
 
@@ -59,9 +65,12 @@ function remeasure() {
 function track() {
   const box = props.container
   if (!box || !metrics.height) return
+  const height = Math.min(1, metrics.view / metrics.height)
   view.value = {
-    top: box.scrollTop / metrics.height,
-    height: Math.min(1, metrics.view / metrics.height)
+    // Past the end of the file (the editor scrolls its last line to the
+    // top) the window stops at the bottom of the strip.
+    top: Math.min(box.scrollTop / metrics.height, 1 - height),
+    height
   }
 }
 
@@ -81,7 +90,7 @@ function jump(event: MouseEvent) {
   const rect = strip.value?.getBoundingClientRect()
   if (!box || !rect) return
   const at = (event.clientY - rect.top) / rect.height
-  box.scrollTo({ top: at * box.scrollHeight - box.clientHeight / 2, behavior: 'smooth' })
+  box.scrollTo({ top: at * (props.extent || box.scrollHeight) - box.clientHeight / 2, behavior: 'smooth' })
 }
 
 const style = (mark: Mark) => ({
@@ -107,6 +116,7 @@ function watchBox(box: HTMLElement | null, old?: HTMLElement | null) {
 watch(() => props.container, (box, old) => watchBox(box, old))
 // The rows are placed from the model, so the height follows the marks changing.
 watch(() => props.marks, () => requestAnimationFrame(remeasure))
+watch(() => props.extent, () => remeasure())
 
 onMounted(() => watchBox(props.container))
 onBeforeUnmount(() => {
@@ -171,6 +181,41 @@ onBeforeUnmount(() => {
 
 .mark.gone {
   background: var(--text-faint);
+}
+
+/* The editor's: find hits and the other uses of the name under the caret on
+   the right half, so a change under them still shows on the left; the caret
+   as a thin line across. */
+.mark.find,
+.mark.findNow,
+.mark.occurrence {
+  left: auto;
+  right: 2px;
+  width: 4px;
+}
+
+.mark.find {
+  background: var(--warning);
+  opacity: 0.75;
+}
+
+.mark.findNow {
+  background: var(--warning);
+  right: 1px;
+  width: 6px;
+}
+
+.mark.occurrence {
+  background: var(--info);
+  opacity: 0.85;
+}
+
+.mark.caret {
+  left: 1px;
+  right: 1px;
+  min-height: 2px;
+  height: 2px !important;
+  background: var(--text-dim);
 }
 
 /* The resolver's three: still to look at, decided, and set to be dropped. */

@@ -152,7 +152,7 @@ describe('⌘-click on a definition', () => {
     expect(w.find('.overlay').exists()).toBe(true)
   })
 
-  it('opens the one picked with ↓ and ↵, pinned, at its line, and on the history', async () => {
+  it('opens the one picked with ↓ and ↵ as a jump, at its line, and on the history', async () => {
     await jumpFrom(SERVICE, 122, null)
     const w = await show()
     press(w, 'ArrowDown')
@@ -162,7 +162,7 @@ describe('⌘-click on a definition', () => {
     await flushPromises()
     expect(usagesPopup.open).toBe(false)
     const tab = tabs.activeTab()!
-    expect(tab).toMatchObject({ path: 'app/Mail/SendInvoiceMail.php', mode: 'file', preview: false, line: 27 })
+    expect(tab).toMatchObject({ path: 'app/Mail/SendInvoiceMail.php', mode: 'file', preview: true, jumped: true, line: 27 })
     expect(tabs.state.back.at(-1)?.path).toBe(SERVICE)
   })
 
@@ -363,7 +363,7 @@ describe('⌘-click on a reference', () => {
     expect(asked).toHaveBeenCalledWith('dependency_definition', { path: SERVICE, offset: 3, text: 'the text' })
     // The index is not asked: the dependency is not in it.
     expect(asked.mock.calls.map(([cmd]) => cmd)).not.toContain('definitions')
-    expect(tabs.activeTab()).toMatchObject({ path: facade, mode: 'file', preview: false, line: 9 })
+    expect(tabs.activeTab()).toMatchObject({ path: facade, mode: 'file', preview: true, jumped: true, line: 9 })
     expect(toasts.items.value.at(-1)?.title).toBe('Sheets is a facade; the method lives on the class it resolves to')
   })
 })

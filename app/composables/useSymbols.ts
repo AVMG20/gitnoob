@@ -136,9 +136,12 @@ function startLookup() {
   return () => ticket === lookup && (useGit().store.repo?.path ?? null) === repo
 }
 
-/** Opens a place: pinned, at its line, and remembered for ⌘[. */
+/**
+ * Opens a place at its line, remembered for ⌘[. A jump: a file with no tab
+ * yet opens in a preview tab that back closes again (`jump` in `openTab`).
+ */
 export function openLocation(place: CodeLocation) {
-  openTab({ path: place.path, mode: 'file', side: 'unstaged' }, { line: place.line, reveal: 'switch' })
+  openTab({ path: place.path, mode: 'file', side: 'unstaged' }, { line: place.line, reveal: 'switch', jump: true })
 }
 
 /** Changed files first; tests after the rest, and dependencies last, whatever their state. */
@@ -279,6 +282,35 @@ export function showFrameworkLinks(links: FrameworkLinks, at: { x: number; y: nu
   showPopup(links.title, targets, at, { note: links.note ?? '', wiring: links.class, keepOrder: true })
 }
 
+const RUST = /\.rs$/i
+
+/** What `rust_definition` answers: where to go, and what to say. */
+export interface RustAnswer {
+  targets: DependencyJump[]
+  /** For a list: a trait method and its implementations. */
+  title: string | null
+  /** A crate whose source is not on this machine. */
+  note: string | null
+}
+
+/** A Rust answer: a notice, a jump, or the list (a trait method and its implementations). */
+function showRustAnswer(answer: RustAnswer, name: string, at: { x: number; y: number } | null) {
+  const targets = answer.targets
+  if (!targets.length) {
+    if (answer.note) useToasts().info(answer.note)
+    return
+  }
+  if (targets.length === 1) {
+    openLocation(targets[0]!)
+    if (answer.note) useToasts().info(answer.note)
+    return
+  }
+  showPopup(answer.title ?? `Definitions of ${name || 'this name'} · ${targets.length}`, targets, at, {
+    note: answer.note ?? '',
+    keepOrder: !!answer.title
+  })
+}
+
 /**
  * ⌘-click or ⌘J at `offset` (UTF-16) in a file. `text` is the editor's,
  * which may be ahead of the disk.
@@ -298,13 +330,19 @@ export async function jumpFrom(
     showFrameworkLinks(links, at)
     return
   }
-  let symbol: SymbolAt | null
-  try {
-    symbol = await invoke<SymbolAt | null>('symbol_at', { path, offset, text })
-  } catch {
-    symbol = null
-  }
+  // Rust through its module tree, `use` lines, declared types and the crates
+  // cargo fetched (rustnav.rs). Nothing back leaves it to the index.
+  const [symbol, rust] = await Promise.all([
+    invoke<SymbolAt | null>('symbol_at', { path, offset, text }).catch(() => null),
+    RUST.test(path)
+      ? invoke<RustAnswer | null>('rust_definition', { path, offset, text }).catch(() => null)
+      : Promise.resolve(null)
+  ])
   if (!wanted()) return
+  if (rust) {
+    showRustAnswer(rust, symbol?.name ?? '', at)
+    return
+  }
   if (symbol?.definition) {
     await showUsages(symbol.name, path, symbol.kind, at, symbol.line, 'one', text)
     return

@@ -27,6 +27,11 @@
   --gutter: 0px;
   --font: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+  /* The face code is set in: the editor, diffs, the conflict resolver, the
+     search preview. JetBrains Mono ships with the app; Settings → Editor can
+     pick another, and `useCodeFont.ts` sets this and the ligatures on the root. */
+  --code-font: 'JetBrains Mono Variable', var(--mono);
+  --code-ligatures: none;
   /* Panes carry no shadow: a hairline is their edge. Only what floats over them
      — a menu, a popover, a dialog — casts one. */
   --shadow-card: none;

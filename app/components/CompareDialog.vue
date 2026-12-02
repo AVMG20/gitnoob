@@ -179,7 +179,8 @@ const LABEL: Record<string, string> = {
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: var(--code-size, 12px);
 }
 

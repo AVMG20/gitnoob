@@ -37,8 +37,11 @@ describe('languageFor', () => {
   })
 
   it('takes a dotfile suffix as a variant, not as a type', () => {
-    expect(languageFor('.env.local')).toBe('ini')
-    expect(languageFor('.env.production')).toBe('ini')
+    // Shiki's own dotenv grammar: keys, values, comments and `${VAR}`.
+    expect(languageFor('.env.local')).toBe('dotenv')
+    expect(languageFor('.env.production')).toBe('dotenv')
+    expect(languageFor('.env')).toBe('dotenv')
+    expect(languageFor('docker/production.env')).toBe('dotenv')
   })
 
   it('still prefers a real extension on a dotfile that has one', () => {

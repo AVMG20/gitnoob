@@ -25,6 +25,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  scrollPastEnd,
   type DecorationSet,
   type KeyBinding,
   type ViewUpdate
@@ -44,6 +45,32 @@ import { themeRules } from './useHighlight'
 import { type BlameRun, type DiffHunk } from './useGit'
 import { blameDate, blameTooltip } from './blame'
 import { tint } from './useAvatars'
+import { isEnvFile } from './envLanguage'
+import { isDockerfile } from './dockerfileLanguage'
+import { editorLook, folding, indentGuides, nameOccurrences } from './editorLook'
+import { stickyLines, stickyLook } from './editorStructure'
+import { multipleCarets } from './editorCommands'
+import {
+  attributeTag,
+  classRefTag,
+  constantTag,
+  directiveTag,
+  docCodeTag,
+  docCommentTag,
+  docHeadingTag,
+  docTagTag,
+  docTypeTag,
+  enumMemberTag,
+  formatTag,
+  lifetimeTag,
+  moduleTag,
+  parameterTag,
+  primitiveTag,
+  selfTag,
+  semanticColours,
+  tryTag,
+  typeParamTag
+} from './editorSemantics'
 
 /**
  * The pieces every CodeMirror view in the app is built from: the File mode
@@ -75,7 +102,7 @@ const LANGUAGES: Record<string, Loader> = {
   tsx: async () =>
     (await import('@codemirror/lang-javascript')).javascript({ typescript: true, jsx: true }),
   vue: async () => (await import('@codemirror/lang-vue')).vue(),
-  rs: async () => (await import('@codemirror/lang-rust')).rust(),
+  rs: async () => (await import('./rustLanguage')).rust(),
   py: async () => (await import('@codemirror/lang-python')).python(),
   go: async () => (await import('@codemirror/lang-go')).go(),
   json: async () => (await import('@codemirror/lang-json')).json(),
@@ -87,17 +114,55 @@ const LANGUAGES: Record<string, Loader> = {
   markdown: async () => (await import('@codemirror/lang-markdown')).markdown(),
   yaml: async () => (await import('@codemirror/lang-yaml')).yaml(),
   yml: async () => (await import('@codemirror/lang-yaml')).yaml(),
-  sql: async () => (await import('@codemirror/lang-sql')).sql()
+  sql: async () => (await import('@codemirror/lang-sql')).sql(),
+  toml: async () => (await import('./tomlLanguage')).toml(),
+  env: async () => (await import('./envLanguage')).env(),
+  dockerfile: async () => (await import('./dockerfileLanguage')).dockerfile()
+}
+
+/**
+ * Lock files, which are all `.lock` but written in different languages:
+ * Cargo's and Python's are TOML, Composer's and Nix's JSON, Yarn's close
+ * enough to YAML to colour as it. Kept in step with `BY_NAME` in useHighlight.ts.
+ */
+export const LOCK_FILES: Record<string, string> = {
+  'cargo.lock': 'toml',
+  'poetry.lock': 'toml',
+  'uv.lock': 'toml',
+  'pdm.lock': 'toml',
+  'composer.lock': 'json',
+  'flake.lock': 'json',
+  'deno.lock': 'json',
+  'pipfile.lock': 'json',
+  'bun.lock': 'json',
+  'yarn.lock': 'yaml',
+  'podfile.lock': 'yaml',
+  'pubspec.lock': 'yaml'
+}
+
+/** Own keys only: `notes.constructor` or `x.toString` would otherwise find Object's own methods. */
+const known = (key: string) => Object.prototype.hasOwnProperty.call(LANGUAGES, key)
+
+/**
+ * Which loader a path takes: its extension, or for a file named rather than
+ * extended, its name. `.env.local` and `.env.example` are `.env` files, but
+ * `.env.json` is JSON; `composer.lock` is JSON and `Cargo.lock` TOML.
+ * `Dockerfile.prod` and `api.dockerfile` are Dockerfiles.
+ */
+function languageKey(path: string) {
+  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+  // `.blade.php` is PHP enough to colour.
+  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
+  if (known(extension)) return extension
+  if (LOCK_FILES[name]) return LOCK_FILES[name]!
+  if (isDockerfile(name)) return 'dockerfile'
+  return isEnvFile(name) ? 'env' : extension
 }
 
 /** The language support for a path, loaded on first use; null for plain text. */
 export async function editorLanguage(path: string): Promise<Extension | null> {
-  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
-  // `.blade.php` is PHP enough to colour.
-  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
-  // Own keys only: `notes.constructor` or `x.toString` would otherwise find
-  // Object's own methods and hand the editor something that is no language.
-  const load = Object.prototype.hasOwnProperty.call(LANGUAGES, extension) ? LANGUAGES[extension] : undefined
+  const key = languageKey(path)
+  const load = known(key) ? LANGUAGES[key] : undefined
   if (!load) return null
   try {
     return await load()
@@ -108,11 +173,35 @@ export async function editorLanguage(path: string): Promise<Extension | null> {
 
 // --- colour --------------------------------------------------------------------
 
-/** Each lezer tag, and the TextMate scopes a theme colours it under, best first. */
+/**
+ * Each lezer tag, and the TextMate scopes a theme colours it under, best first.
+ *
+ * A scope is matched the way TextMate matches it: a rule for `entity.name`
+ * colours `entity.name.function`. A scope written `=meta.function-call` only
+ * counts when the theme names that scope itself (or something longer), so a
+ * theme's catch-all `variable` rule does not paint every call orange; the next
+ * one in the list is asked instead.
+ *
+ * The tags from `editorSemantics.ts` are what the grammars cannot tell apart
+ * (a parameter from a local, `$this` from a keyword, `TAX` from a name); they
+ * are laid over the code as decorations and coloured from here like any other.
+ */
+// The tags of editorSemantics.ts each have an entry of their own, even where
+// it reads like their parent's: a class of their own is how the decorations
+// know the theme has a colour for them.
 const SCOPES: [Tag | Tag[], string[]][] = [
-  [[t.comment, t.lineComment, t.blockComment, t.docComment], ['comment']],
+  [[t.comment, t.lineComment, t.blockComment], ['comment']],
+  [t.docComment, ['comment.block.documentation', 'comment']],
+  [docCommentTag, ['comment.block.documentation', 'comment']],
+  // As VS Code paints JSDoc and PHPDoc: the tag as storage, the type as a type.
+  [docTagTag, ['storage.type.class.jsdoc', 'keyword.other.phpdoc', 'comment']],
+  [docTypeTag, ['entity.name.type.instance.jsdoc', 'support.class', 'comment']],
   [[t.controlKeyword, t.moduleKeyword], ['keyword.control', 'keyword']],
-  [[t.keyword, t.definitionKeyword, t.modifier, t.self], ['storage.type', 'keyword', 'storage']],
+  [[t.keyword, t.definitionKeyword, t.modifier], ['storage.type', 'keyword', 'storage']],
+  // `this`, `$this`, `self::`: a name the language gives the object, coloured
+  // as a variable of the language's own rather than as a keyword.
+  [t.self, ['variable.language.this', 'variable.language', 'keyword']],
+  [selfTag, ['variable.language.this', 'variable.language', 'keyword']],
   [t.operatorKeyword, ['keyword.operator', 'keyword']],
   [[t.operator, t.compareOperator, t.arithmeticOperator, t.logicOperator], ['keyword.operator']],
   [[t.string, t.special(t.string), t.docString], ['string']],
@@ -120,15 +209,39 @@ const SCOPES: [Tag | Tag[], string[]][] = [
   [t.escape, ['constant.character.escape', 'constant.character']],
   [[t.number, t.integer, t.float], ['constant.numeric', 'constant']],
   [[t.bool, t.null, t.atom], ['constant.language', 'constant']],
-  [[t.function(t.variableName), t.function(t.propertyName)], ['entity.name.function', 'support.function']],
-  [t.definition(t.function(t.variableName)), ['entity.name.function']],
-  [[t.typeName, t.className, t.namespace], ['entity.name.type', 'support.type', 'entity.name.class', 'support.class']],
-  [t.propertyName, ['variable.other.property', 'support.type.property-name', 'variable']],
-  [t.definition(t.variableName), ['variable.other', 'variable']],
-  [t.variableName, ['variable.other', 'variable']],
+  [[t.constant(t.variableName), t.constant(t.propertyName)], ['variable.other.constant', 'constant.other', 'constant']],
+  [constantTag, ['variable.other.constant', 'constant.other', 'constant']],
+  // A call and a definition: themes that tell them apart do it with the call
+  // scopes; the rest colour both as a function.
+  [[t.function(t.variableName), t.function(t.propertyName)], ['=meta.function-call', '=variable.function', 'entity.name.function', 'support.function']],
+  [[t.function(t.definition(t.variableName)), t.function(t.definition(t.propertyName))], ['entity.name.function']],
+  [t.definition(t.className), ['entity.name.type.class', 'entity.name.class', 'entity.name.type']],
+  [[t.typeName, t.className], ['entity.name.type', 'support.type', 'entity.name.class', 'support.class']],
+  [classRefTag, ['entity.name.type', 'support.type', 'entity.name.class', 'support.class']],
+  [t.namespace, ['entity.name.namespace', 'entity.name.type.namespace', 'entity.name.type']],
+  // Rust's, mapped the way RustRover tells them apart. A module only counts
+  // where the theme names it; one painted like a type is left plain (see
+  // `syntaxSpecs`), so `laravel::config::` does not read as three types.
+  [moduleTag, ['=entity.name.module', '=entity.name.namespace', '=entity.name.type.module']],
+  [[t.macroName, t.definition(t.macroName)], ['=entity.name.function.macro', '=support.function.macro', 'support.function', 'entity.name.function']],
+  [attributeTag, ['=meta.attribute.rust', '=meta.attribute', '=meta.decorator', 'entity.other.attribute-name', 'storage.type.annotation']],
+  [lifetimeTag, ['=entity.name.type.lifetime', '=storage.modifier.lifetime', 'storage.modifier', 'storage']],
+  [enumMemberTag, ['=variable.other.enummember', '=constant.other.enum', 'constant.other', 'constant']],
+  [typeParamTag, ['=entity.name.type.parameter', '=storage.type.generic', 'entity.name.type', 'support.type']],
+  [primitiveTag, ['=support.type.primitive', '=entity.name.type.primitive', 'support.type', 'entity.name.type']],
+  [formatTag, ['constant.other.placeholder', 'constant.character.format.placeholder', 'constant.character.escape', 'constant']],
+  [tryTag, ['=keyword.operator.question', 'keyword.control', 'keyword']],
+  [docCodeTag, ['=markup.inline.raw', '=markup.raw.inline', '=markup.raw', 'string']],
+  [docHeadingTag, ['comment.block.documentation', 'comment']],
+  [[t.propertyName, t.special(t.propertyName), t.definition(t.propertyName)], ['variable.other.property', 'variable.other.object.property', 'support.type.property-name', 'variable']],
+  [parameterTag, ['variable.parameter', 'variable']],
+  [t.definition(t.variableName), ['variable.other.readwrite', 'variable.other', 'variable']],
+  [t.variableName, ['variable.other.readwrite', 'variable.other', 'variable']],
   [t.special(t.variableName), ['variable.language', 'variable']],
+  [t.annotation, ['=meta.decorator', 'entity.name.function.decorator', 'storage.type.annotation']],
   [t.tagName, ['entity.name.tag']],
   [t.attributeName, ['entity.other.attribute-name']],
+  [directiveTag, ['entity.other.attribute-name.vue', 'entity.other.attribute-name']],
   [t.attributeValue, ['string']],
   [t.heading, ['markup.heading', 'entity.name.section']],
   [[t.link, t.url], ['markup.underline.link', 'string']],
@@ -138,8 +251,11 @@ const SCOPES: [Tag | Tag[], string[]][] = [
   [t.invalid, ['invalid']]
 ]
 
-/** The colour a theme gives a scope: the rule naming the most of it wins. */
-function colourOf(rules: { scopes: string[]; color?: string; fontStyle?: string }[], wanted: string) {
+/**
+ * The colour a theme gives a scope: the rule naming the most of it wins.
+ * `exact` takes only a rule naming the whole scope.
+ */
+function colourOf(rules: { scopes: string[]; color?: string; fontStyle?: string }[], wanted: string, exact = false) {
   let best: { length: number; color?: string; fontStyle?: string } | null = null
   for (const rule of rules) {
     if (!rule.color && !rule.fontStyle) continue
@@ -147,7 +263,7 @@ function colourOf(rules: { scopes: string[]; color?: string; fontStyle?: string 
       // A selector with a space in it is about nesting, which a flat tag
       // cannot be asked.
       if (scope.includes(' ')) continue
-      if (wanted === scope || wanted.startsWith(`${scope}.`)) {
+      if (exact ? wanted === scope : wanted === scope || wanted.startsWith(`${scope}.`)) {
         if (!best || scope.length > best.length) {
           best = { length: scope.length, color: rule.color, fontStyle: rule.fontStyle }
         }
@@ -172,17 +288,24 @@ export function syntaxSpecs(): SyntaxSpec[] {
   const specs: SyntaxSpec[] = []
   for (const [tags, scopes] of SCOPES) {
     for (const scope of scopes) {
-      const found = colourOf(theme.rules, scope)
+      const exact = scope.startsWith('=')
+      const found = colourOf(theme.rules, exact ? scope.slice(1) : scope, exact)
       if (!found) continue
       specs.push({
         tag: tags,
         color: found.color,
         fontStyle: found.fontStyle?.includes('italic') ? 'italic' : undefined,
-        fontWeight: found.fontStyle?.includes('bold') ? 'bold' : undefined
+        fontWeight: found.fontStyle?.includes('bold') || tags === docHeadingTag ? 'bold' : undefined
       })
       break
     }
   }
+  // A module the theme paints like a type reads as one; RustRover leaves
+  // modules plain, so here they take the text colour instead.
+  const typeColour = specs.find((spec) => Array.isArray(spec.tag) && spec.tag.includes(t.typeName))?.color
+  const module = specs.find((spec) => spec.tag === moduleTag)
+  if (module && module.color === typeColour) module.color = theme.fg
+  if (!module && theme.fg) specs.push({ tag: moduleTag, color: theme.fg })
   return specs
 }
 
@@ -199,14 +322,13 @@ export function syntaxColours(): Extension {
  * is. Null for a file with no language.
  */
 export async function snippetLanguage(path: string): Promise<Language | null> {
-  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
-  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
+  const extension = languageKey(path)
   try {
     if (extension === 'php') return (await import('@codemirror/lang-php')).php({ plain: true }).language
     if (extension === 'vue') {
       return (await import('@codemirror/lang-javascript')).javascript({ typescript: true }).language
     }
-    const load = LANGUAGES[extension]
+    const load = known(extension) ? LANGUAGES[extension] : undefined
     if (!load) return null
     const support = (await load()) as { language?: Language }
     return support.language ?? null
@@ -226,19 +348,30 @@ export const chrome = EditorView.theme({
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
-    fontFamily: 'var(--mono)',
-    lineHeight: 'var(--code-row, 18px)'
+    fontFamily: 'var(--code-font)',
+    fontVariantLigatures: 'var(--code-ligatures)',
+    lineHeight: 'var(--code-row, 16px)'
   },
   '.cm-content': { padding: '4px 0 24px', caretColor: 'var(--text)' },
   '.cm-line': { padding: '0 12px 0 6px' },
+  // The gutter: the numbers, the change bars and the fold chevrons with room
+  // between them, and a hairline between all of it and the code.
   '.cm-gutters': {
     backgroundColor: 'var(--bg)',
     color: 'var(--text-faint)',
-    border: 'none'
+    border: 'none',
+    borderRight: '1px solid color-mix(in srgb, var(--line-soft) 55%, transparent)',
+    paddingRight: '2px'
   },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 12px', minWidth: '36px' },
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 4px 0 14px', minWidth: '34px' },
   '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--hover) 55%, transparent)' },
-  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-dim)' },
+  // The current line's number brighter than the rest.
+  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text)' },
+  // Still marked when the focus is elsewhere, fainter.
+  '&:not(.cm-focused) .cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--hover) 28%, transparent)' },
+  '&:not(.cm-focused) .cm-activeLineGutter': { color: 'var(--text-dim)' },
+  // The caret: two pixels, as an IDE draws it.
+  '.cm-cursor, .cm-dropCursor': { borderLeftWidth: '2px', marginLeft: '-1px' },
   '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--text)' },
   // The accent, mixed strong enough to see on every theme's ground (light and
   // dark: at least 1.5:1 against --bg focused), and weaker when the editor is
@@ -253,9 +386,17 @@ export const chrome = EditorView.theme({
   // The active line is painted over the selection layer: its tint would wash
   // a selection on that line out, so it steps aside while text is selected.
   '&.cm-hasSelection .cm-activeLine': { backgroundColor: 'transparent' },
-  '.cm-matchingBracket': {
-    backgroundColor: 'var(--active)',
-    outline: '1px solid var(--line)'
+  // A bracket and its partner, filled; one with no partner, red and faint.
+  '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
+    backgroundColor: 'color-mix(in srgb, var(--accent) 24%, transparent)',
+    outline: 'none',
+    borderRadius: '2px',
+    color: 'inherit'
+  },
+  '.cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket': {
+    backgroundColor: 'color-mix(in srgb, var(--red) 14%, transparent)',
+    color: 'var(--red)',
+    borderRadius: '2px'
   },
   // The change bars, as the file view drew them and the change ruler still
   // does: green where a line is new, the accent where one was rewritten, a
@@ -354,7 +495,7 @@ export const chrome = EditorView.theme({
   '.cm-lens': {
     fontFamily: 'var(--font)',
     fontSize: 'calc(var(--code-size, 12px) - 2px)',
-    lineHeight: 'calc(var(--code-row, 18px) - 4px)',
+    lineHeight: 'calc(var(--code-row, 16px) - 4px)',
     color: 'var(--text-faint)',
     paddingLeft: '6px',
     cursor: 'pointer',
@@ -924,16 +1065,13 @@ export const landing: Extension = landingLine
 // --- keys -----------------------------------------------------------------------------
 
 /**
- * CodeMirror's own keys, less the ones the app has given to something else:
- * ⌥↑/↓ (move line) are next and previous change here, and ⌘[ / ⌘] (indent)
- * are back and forward.
- */
-/**
  * Keys the app has for itself, which the editor's own keymap would otherwise
  * take: next and previous change (⌥↑/↓, CodeMirror's move line), back and
  * forward (⌘[ / ⌘], and ⌥← / ⌥→ off macOS), next and previous changed file
  * (⌘⌥↑/↓). CodeMirror prevents the default of what it handles, and the
- * app's dispatcher leaves alone anything already handled.
+ * app's dispatcher leaves alone anything already handled. The IDE keys
+ * (move line on ⇧⌥↑/↓, folding, several carets) are in `editorCommands.ts`,
+ * ahead of these.
  */
 const isMacKeys = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac')
 const TAKEN = new Set([
@@ -961,16 +1099,31 @@ const hasSelection = EditorView.editorAttributes.compute(['selection'], (state):
   state.selection.ranges.some((range) => !range.empty) ? { class: 'cm-hasSelection' } : {}
 )
 
-/** Everything a view starts with apart from its document, language and keys. */
+/**
+ * Everything a view starts with apart from its document, language and keys:
+ * the editor of a tab and the search window's preview alike.
+ */
 export function basics(): Extension {
   return [
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightActiveLine(),
-    drawSelection(),
+    // A steady blink, a little quicker than CodeMirror's 1.2 s, as an IDE's.
+    drawSelection({ cursorBlinkRate: 1000 }),
     hasSelection,
     bracketMatching(),
+    // Low, so the chevrons come after the change bars: numbers, bars, folds.
+    Prec.low(folding()),
+    indentGuides,
+    nameOccurrences,
+    semanticColours,
+    stickyLines,
+    stickyLook,
+    // The last line can be scrolled up to the top, as in an IDE.
+    scrollPastEnd(),
+    multipleCarets,
     chrome,
+    editorLook,
     findHighlight,
     landing
   ]
@@ -1005,6 +1158,38 @@ export function editorSelection(): string {
   const { from, to } = view.state.selection.main
   const text = view.state.sliceDoc(from, to)
   return text && !text.includes('\n') && text.length <= 200 ? text : ''
+}
+
+/** The change bars as they stand, mapped through the edits since: for the strip beside the editor. */
+export function barsIn(state: EditorState): { line: number; kind: Bar['kind'] }[] {
+  const out: { line: number; kind: Bar['kind'] }[] = []
+  state.field(barField, false)?.between(0, state.doc.length, (from, _to, marker) => {
+    out.push({ line: state.doc.lineAt(from).number, kind: marker.kind })
+  })
+  return out
+}
+
+/** Every match of the find box in the document, at most `max` of them. */
+export function findRangesIn(state: EditorState, max = 2000): { from: number; to: number; now: boolean }[] {
+  const find = state.field(findState, false)
+  if (!find?.query) return []
+  const out: { from: number; to: number; now: boolean }[] = []
+  for (let number = 1; number <= state.doc.lines && out.length < max; number++) {
+    const line = state.doc.line(number)
+    occurrences(line.text, find.query, find.matchCase).forEach(([start, end], nth) => {
+      out.push({ from: line.from + start, to: line.from + end, now: find.row === number - 1 && find.nth === nth })
+    })
+  }
+  return out
+}
+
+/** The search window's matches marked in its preview. */
+export function hitRangesIn(state: EditorState): { from: number; to: number; now: boolean }[] {
+  const out: { from: number; to: number; now: boolean }[] = []
+  state.field(hitsField, false)?.between(0, state.doc.length, (from, to, value) => {
+    out.push({ from, to, now: (value.spec.class ?? '').includes('now') })
+  })
+  return out
 }
 
 /** The lines the change bars sit on, in order: where next and previous change go. */

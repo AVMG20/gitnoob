@@ -82,6 +82,9 @@ fn short(name: &str) -> &str {
 /// `?.` (TypeScript, JavaScript) before the caret at `offset` (UTF-16, in
 /// `text`, the editor's copy).
 pub fn complete_members(root: &Path, path: &str, offset: u32, text: &str) -> MemberList {
+    if symbols::lang_of(path) == Some(symbols::Lang::Rust) {
+        return rust_members(root, path, offset, text);
+    }
     let byte = deps::byte_at_utf16(text, offset);
     let php = symbols::lang_of(path) == Some(symbols::Lang::Php);
     let script = symbols::lang_of(path).is_some_and(|_| !php);
@@ -160,6 +163,44 @@ pub fn complete_members(root: &Path, path: &str, offset: u32, text: &str) -> Mem
     }
 }
 
+/// Rust: a value's methods and fields after `.`, a module's items, an enum's
+/// variants or a type's associated functions after `::` (rustnav.rs).
+fn rust_members(root: &Path, path: &str, offset: u32, text: &str) -> MemberList {
+    let Some((receiver, access, from, items)) = crate::rustnav::members(root, path, offset, text)
+    else {
+        let byte = deps::byte_at_utf16(text, offset);
+        let mut start = byte;
+        while let Some(c) = text[..start].chars().next_back() {
+            if !(c.is_alphanumeric() || c == '_') {
+                break;
+            }
+            start -= c.len_utf8();
+        }
+        return MemberList {
+            from: utf16_at(text, start),
+            ..MemberList::default()
+        };
+    };
+    MemberList {
+        receiver: Some(receiver),
+        access: Some(access),
+        from,
+        items: items
+            .into_iter()
+            .map(|item| MemberItem {
+                name: item.name,
+                kind: item.kind,
+                is_static: item.is_static,
+                visibility: item.visibility,
+                signature: item.signature,
+                summary: item.summary,
+                class: item.class,
+                inherited: item.inherited,
+            })
+            .collect(),
+    }
+}
+
 // --- project names -----------------------------------------------------------------
 
 /// Project names for the word being typed: see [`symbols::complete_symbols`].
@@ -172,6 +213,56 @@ pub fn complete_symbols(
 ) -> Vec<symbols::Completion> {
     // Asked for over IPC: never more than a list can show.
     symbols::complete_symbols(root, prefix, path, limit.min(200), changed)
+}
+
+/// [`complete_symbols`], and in a Rust file with the editor's text, the
+/// names in scope at the caret first: locals, parameters, the module's items
+/// and imports, the crates it can name and the prelude.
+pub fn complete_symbols_at(
+    root: &Path,
+    prefix: &str,
+    path: &str,
+    limit: usize,
+    changed: &[String],
+    at: Option<(u32, &str)>,
+) -> Vec<symbols::Completion> {
+    let project = complete_symbols(root, prefix, path, limit, changed);
+    let Some((offset, text)) = at else {
+        return project;
+    };
+    if symbols::lang_of(path) != Some(symbols::Lang::Rust) {
+        return project;
+    }
+    let lower = prefix.trim().to_lowercase();
+    if lower.is_empty() {
+        return project;
+    }
+    let mut out: Vec<symbols::Completion> = crate::rustnav::names(root, path, offset, text)
+        .into_iter()
+        .filter(|item| {
+            let name = item.name.to_lowercase();
+            name.starts_with(&lower) || (lower.len() >= 2 && name.contains(&lower))
+        })
+        .map(|item| symbols::Completion {
+            name: item.name,
+            kind: item.kind,
+            path: if item.detail.is_empty() {
+                path.to_string()
+            } else {
+                item.detail
+            },
+        })
+        .collect();
+    // Names that start with what was typed before those that only hold it.
+    out.sort_by_key(|item| !item.name.to_lowercase().starts_with(&lower));
+    let seen: HashSet<String> = out.iter().map(|item| item.name.clone()).collect();
+    out.extend(
+        project
+            .into_iter()
+            .filter(|item| !seen.contains(&item.name)),
+    );
+    out.truncate(limit.clamp(1, 200));
+    out
 }
 
 // --- the `use` line a PHP class needs ------------------------------------------------
@@ -197,6 +288,10 @@ pub fn complete_import(
     class_path: &str,
     name: &str,
 ) -> Option<Insert> {
+    if symbols::lang_of(path) == Some(symbols::Lang::Rust) {
+        let (offset, text) = crate::rustnav::import(root, path, text, class_path, name)?;
+        return Some(Insert { offset, text });
+    }
     if !path.to_ascii_lowercase().ends_with(".php") || !class_path.ends_with(".php") {
         return None;
     }

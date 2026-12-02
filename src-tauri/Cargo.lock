@@ -1529,6 +1529,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "toml 0.8.2",
  "trash",
  "tree-sitter",
  "tree-sitter-go",

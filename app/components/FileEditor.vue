@@ -13,6 +13,7 @@ import {
 import { TriangleAlert } from 'lucide-vue-next'
 import CompareDialog from '~/components/CompareDialog.vue'
 import ChangeCard from '~/components/ChangeCard.vue'
+import ChangeRuler from '~/components/ChangeRuler.vue'
 import { indentUnit } from '@codemirror/language'
 import {
   indentOverrides,
@@ -34,7 +35,12 @@ import { useContextMenu } from '~/composables/useContextMenu'
 import type { BlameRun, DiffHunk } from '~/composables/useGit'
 import type { FindMarks } from '~/composables/useFind'
 import { version } from '~/composables/useHighlight'
-import { matchesShortcut } from '~/composables/useShortcuts'
+import { keysFor, matchesShortcut } from '~/composables/useShortcuts'
+import { EDITOR_COMMANDS, ideKeys } from '~/composables/editorCommands'
+import { whitespace } from '~/composables/editorLook'
+import { crumbsAt, KIND_LETTER, type Crumb } from '~/composables/editorStructure'
+import { editorRuler, type RulerModel } from '~/composables/editorRuler'
+import { quickInfo, type QuickInfo } from '~/composables/quickInfo'
 import { consumeLanding, findTab, pinTab, useTabs } from '~/composables/useTabs'
 import {
   barLines,
@@ -68,7 +74,7 @@ import {
 import { aimedAt, invokeAt } from '~/composables/useInvoke'
 import { useConfig } from '~/composables/useConfig'
 import { onCodeFont } from '~/composables/useCodeFont'
-import { jumpFrom, nextSymbolRequest, showUsages } from '~/composables/useSymbols'
+import { jumpFrom, nextSymbolRequest, openLocation, showUsages } from '~/composables/useSymbols'
 import { frameworkFile, frameworkToken } from '~/composables/useFramework'
 import { autocomplete, closeList, listOpen } from '~/composables/useAutocomplete'
 import {
@@ -677,13 +683,34 @@ watch(card, (open, was) => {
   }
 })
 
+/**
+ * Scrolls a line to the middle of the pane with an animation, as an IDE does
+ * for a jump. False when that is not worth it (a jump of many screens, which
+ * an animation only drags out, or a pane not laid out yet): the caller
+ * scrolls the plain way then.
+ */
+function glideTo(at: number) {
+  if (!view) return false
+  const scroller = view.scrollDOM
+  if (typeof scroller.scrollTo !== 'function' || scroller.clientHeight <= 0) return false
+  const block = view.lineBlockAt(at)
+  const target = Math.max(0, view.documentPadding.top + block.top - (scroller.clientHeight - block.height) / 2)
+  if (Math.abs(target - scroller.scrollTop) > scroller.clientHeight * 6) return false
+  scroller.scrollTo({ top: target, behavior: 'smooth' })
+  return true
+}
+
 function goToLine(line: number, mark = true) {
   if (!view) return
   const number = Math.min(Math.max(1, Math.round(line)), view.state.doc.lines)
   const at = view.state.doc.line(number).from
+  const glided = glideTo(at)
   view.dispatch({
     selection: { anchor: at },
-    effects: [EditorView.scrollIntoView(at, { y: 'center' }), setLanding.of(mark ? number : null)]
+    effects: [
+      ...(glided ? [] : [EditorView.scrollIntoView(at, { y: 'center' })]),
+      setLanding.of(mark ? number : null)
+    ]
   })
   view.focus()
   if (mark) {
@@ -781,11 +808,55 @@ async function loadSymbols() {
   view.dispatch({ effects: [setUnused.of(marks ?? []), setLenses.of(lenses ?? [])] })
 }
 
+// --- the strip beside the editor, and the path to the caret under it
+//
+// Both are read off the view a moment after it changes, not on every
+// keystroke: the strip walks the find hits and the name's other uses in the
+// whole file, and neither has to be ahead of the eye.
+
+const ruler = ref<RulerModel>({ marks: [], extent: 0 })
+const scroller = ref<HTMLElement | null>(null)
+const crumbs = ref<Crumb[]>([])
+let lookTimer: ReturnType<typeof setTimeout> | undefined
+
+function refreshLook(delay = 40) {
+  clearTimeout(lookTimer)
+  lookTimer = setTimeout(() => {
+    if (!view) return
+    ruler.value = editorRuler(view)
+    if (!props.preview) crumbs.value = crumbsAt(view.state, view.state.selection.main.head)
+  }, delay)
+}
+
+/** A crumb: the caret to that block's header, the header just under the pinned ones. */
+function toCrumb(crumb: Crumb, index: number) {
+  if (!view) return
+  const head = Math.min(crumb.head, view.state.doc.length)
+  view.dispatch({
+    selection: { anchor: head },
+    effects: EditorView.scrollIntoView(head, { y: 'start', yMargin: index * view.defaultLineHeight + 4 }),
+    userEvent: 'select'
+  })
+  view.focus()
+}
+
+const crumbTitle = (crumb: Crumb) => `${crumb.kind} ${crumb.name}, line ${crumb.line} — click to go there`
+
 defineExpose({ goToLine, nextChange, focus, focusAt, save, text, jumpAtCaret, openCard, closeCard })
 
 // --- building the view
 
 function onUpdate(update: ViewUpdate) {
+  if (
+    update.docChanged ||
+    update.selectionSet ||
+    update.viewportChanged ||
+    update.heightChanged ||
+    update.geometryChanged ||
+    update.transactions.some((tr) => tr.effects.length > 0)
+  ) {
+    refreshLook()
+  }
   if (lent) return
   if (update.docChanged) {
     // The editor this was borrowed from shows the edit too.
@@ -937,9 +1008,33 @@ function own() {
         return false
       }
     }),
-    ...(props.preview ? previewOnly() : []),
+    ideKeys(),
+    whitespace(config.settings.value?.show_whitespace === true),
+    ...(props.preview ? previewOnly() : [hover()]),
     ...(config.settings.value?.autocomplete === false ? [] : [suggestions()])
   ]
+}
+
+/**
+ * The definition of the name under the resting pointer (`quickInfo.ts`): in
+ * the languages the backend reads, not in a commit's copy, a dependency or
+ * the search window's preview.
+ */
+function hover() {
+  return quickInfo({
+    path: () => props.path,
+    // A Rust crate's source resolves its own names (rustnav.rs), so the
+    // hover works inside `~cargo/…` as it does in the project.
+    enabled: () =>
+      named() &&
+      !props.locked &&
+      !lent &&
+      (reason.value !== 'dependency' || /\.rs$/i.test(props.path)) &&
+      reason.value !== 'large',
+    ask: (offset, now) =>
+      invokeAt<QuickInfo | null>(repo, 'quick_info', { path: props.path, offset, text: now }).catch(() => null),
+    open: (path, line) => openLocation({ path, line, column: 0, kind: '', text: '' })
+  })
 }
 
 /**
@@ -1172,9 +1267,11 @@ async function adopt(held: Held, back = false, selection: EditorSelection | null
   seenEpoch = held.epoch
   workOutIndent(doc)
   emit('scroller', view.scrollDOM)
+  scroller.value = view.scrollDOM
   emit('text', doc)
   showFind()
   showBlame()
+  refreshLook(0)
   // Following the search window's preview, which saves: nothing to do here
   // until it hands the file over.
   if (lent) return
@@ -1264,10 +1361,12 @@ async function start() {
     })
   })
   emit('scroller', view.scrollDOM)
+  scroller.value = view.scrollDOM
   emit('text', doc)
   showBars()
   showBlame()
   showFind()
+  refreshLook(0)
   if (lent) {
     // Following another editor of the file, which says how it stands.
   } else if (draft && draft.path === props.path) {
@@ -1329,6 +1428,7 @@ onBeforeUnmount(() => {
   clearTimeout(timer)
   clearTimeout(checkTimer)
   clearTimeout(symbolTimer)
+  clearTimeout(lookTimer)
   if (!view) {
     release(repo, props.tabId, holder, null)
     return
@@ -1417,9 +1517,16 @@ watch(
   () => JSON.stringify([config.settings.value?.usage_counts, config.settings.value?.frameworks]),
   () => refreshSymbols(0)
 )
-// Autocomplete on or off: closing brackets and the list come and go together.
+// Autocomplete on or off (closing brackets and the list come and go
+// together), whitespace shown or not, or one of the editor's keys moved in
+// Settings → Shortcuts: the editor's own extensions are built again.
 watch(
-  () => config.settings.value?.autocomplete,
+  () =>
+    JSON.stringify([
+      config.settings.value?.autocomplete,
+      config.settings.value?.show_whitespace,
+      Object.keys(EDITOR_COMMANDS).map((id) => keysFor(id))
+    ]),
   () => {
     if (view && !lent) view.dispatch({ effects: bound.reconfigure(own()) })
   }
@@ -1471,12 +1578,28 @@ watch(
     <p v-else-if="failure" class="note bad">Could not save: {{ failure }}</p>
     <p v-if="notice" class="note">{{ notice }}</p>
     <p v-if="loading" class="note">Loading file…</p>
-    <div
-      ref="host"
-      class="host"
-      :class="{ hidden: reason === 'binary' }"
-      @contextmenu="onGutterMenu"
-    />
+    <div class="code" :class="{ hidden: reason === 'binary' }">
+      <div ref="host" class="host" @contextmenu="onGutterMenu" />
+      <!-- PhpStorm's right-hand strip: changes, find hits, the other uses of
+           the name under the caret, and the caret, over the whole file. -->
+      <ChangeRuler
+        v-if="!loading"
+        :container="scroller"
+        :marks="ruler.marks"
+        :extent="ruler.extent"
+        hint="Changes, matches and uses of the name at the caret — click to go there"
+      />
+    </div>
+    <!-- Where the caret is in the code: Class › method. -->
+    <nav v-if="!props.preview && !loading && reason !== 'binary'" class="crumbs" aria-label="Where the caret is">
+      <template v-for="(crumb, index) in crumbs" :key="`${crumb.line}:${crumb.name}`">
+        <span v-if="index" class="crumb-sep" aria-hidden="true">›</span>
+        <button type="button" class="crumb" :title="crumbTitle(crumb)" @mousedown.prevent @click="toCrumb(crumb, index)">
+          <span class="crumb-kind" :class="crumb.kind">{{ KIND_LETTER[crumb.kind] }}</span>
+          <span class="crumb-name">{{ crumb.name }}</span>
+        </button>
+      </template>
+    </nav>
 
     <div
       v-if="card"
@@ -1518,19 +1641,106 @@ watch(
   min-height: 0;
 }
 
+/* The editor and its strip side by side. */
+.code {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.code.hidden {
+  display: none;
+}
+
 .host {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+}
+
+/* The path to the caret, in a slim bar under the code. */
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  min-height: 22px;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-top: 1px solid var(--line-soft);
+  background: var(--bg);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 1px 5px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.crumb:last-child {
+  color: var(--text);
+}
+
+.crumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--code-font);
+  font-size: calc(var(--code-size, 12px) - 1px);
+}
+
+.crumb-kind {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text-faint) 18%, transparent);
+}
+
+.crumb-kind.class,
+.crumb-kind.interface,
+.crumb-kind.trait,
+.crumb-kind.enum,
+.crumb-kind.type {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.crumb-kind.method,
+.crumb-kind.function {
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 16%, transparent);
+}
+
+.crumb-sep {
+  flex: none;
+  color: var(--text-faint);
 }
 
 /* The card over the editor, placed under the change it is about. */
 .card-slot {
   position: absolute;
   z-index: 20;
-}
-
-.host.hidden {
-  display: none;
 }
 
 .host :deep(.cm-editor) {

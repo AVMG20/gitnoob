@@ -353,7 +353,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: 11px;
   color: var(--text-dim);
 }

@@ -486,9 +486,10 @@ function paint(line: DiffLine) {
    view, the tint on an added line stopped where the view did and the rest of
    the row was bare as soon as the patch was scrolled sideways. */
 .diff {
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: var(--code-size, 12px);
-  line-height: var(--code-row, 18px);
+  line-height: var(--code-row, 16px);
   width: max-content;
   min-width: 100%;
 }
@@ -580,7 +581,7 @@ function paint(line: DiffLine) {
 
 .line {
   display: flex;
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
   white-space: pre;
   /* As wide as the widest line, and never narrower than the view. Without the
      first, the tint on an added or deleted row stops at the edge of the window

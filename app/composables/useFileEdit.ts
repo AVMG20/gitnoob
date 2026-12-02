@@ -128,7 +128,15 @@ export function saveErrorOf(repo: string | null, tab: string) {
 export function setSaveState(repo: string | null, tab: string, state: SaveState) {
   saveStates[editKey(repo, tab)] = state
   const found = findTab(repo, tab)
-  if (found) found.dirty = state === 'unsaved' || state === 'saving' || state === 'conflict' || state === 'failed'
+  if (!found) return
+  found.dirty = state === 'unsaved' || state === 'saving' || state === 'conflict' || state === 'failed'
+  // A file that was changed is kept, however the change came (typed, a
+  // revert from the change card, the search window's preview): a preview tab
+  // is not replaced by the next one, and a jump's tab is not closed by back.
+  if (found.dirty) {
+    found.preview = false
+    found.jumped = false
+  }
 }
 
 /**

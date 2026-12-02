@@ -30,6 +30,11 @@ export interface Tab {
   commit?: string
   /** Opened by a single click: drawn in italics, and the next one replaces it. */
   preview: boolean
+  /**
+   * Opened by a jump (⌘-click, the usages popup, a search result) and not
+   * kept or changed since: going back out of it closes it again.
+   */
+  jumped?: boolean
   /** Edits not on disk yet. Always false until the file can be edited. */
   dirty: boolean
   caret?: number
@@ -46,6 +51,8 @@ export interface Place {
   side?: 'staged' | 'unstaged'
   mode?: DiffMode
   line?: number
+  /** It was a jump's tab, not kept: forward opens it as one again. */
+  jumped?: boolean
 }
 
 /** What to open: a file, and how to look at it. */
@@ -64,11 +71,18 @@ export interface OpenOptions {
   /** Where in the file to land, for a jump or a search result. */
   line?: number
   /**
+   * A jump: ⌘-click, go to definition, the usages popup, a quick-info link,
+   * a result in the search window. A file that has no tab yet opens in the
+   * preview tab, marked as the jump's (`jumped`), and back closes it again
+   * unless it was kept or edited meanwhile. It is always a step in history.
+   */
+  jump?: boolean
+  /**
    * Whether the sidebar's Files tree comes forward to show the file.
    * `switch`: a file that was looked for (search, recent files, a jump, the
    * usages popup) switches the sidebar to Files and reveals it there.
-   * `ifShown`, the default: the tree reveals it only if it is already on
-   * screen, so opening from the right panel or a commit leaves Branches be.
+   * `ifShown`, the default: Branches stay where they are, and a Files tree
+   * already on screen follows only with "Always select opened file" on.
    */
   reveal?: 'switch' | 'ifShown'
 }
@@ -121,7 +135,18 @@ export function activeTab(): Tab | null {
 
 function placeOf(tab: Tab | null): Place {
   if (!tab) return { tab: null }
-  return { tab: tab.id, path: tab.path, commit: tab.commit, side: tab.side, mode: tab.mode, line: tab.line }
+  const place: Place = { tab: tab.id, path: tab.path, commit: tab.commit, side: tab.side, mode: tab.mode, line: tab.line }
+  if (closesOnBack(tab)) place.jumped = true
+  return place
+}
+
+/**
+ * A tab a jump opened, still as it opened: a preview nobody kept (a double
+ * click on it, or on the file) and nobody changed. Going back out of it
+ * closes it, as an IDE's preview tab does.
+ */
+export function closesOnBack(tab: Tab) {
+  return !!tab.jumped && tab.preview && !tab.dirty && !tab.commit
 }
 
 function samePlace(a: Place | undefined, b: Place | undefined) {
@@ -165,7 +190,8 @@ function land(tab: Tab, line?: number) {
  * Anything else — a double click, a jump, a search result — opens it pinned.
  */
 export function openTab(target: TabTarget, options: OpenOptions = {}) {
-  const preview = !!options.preview
+  const jump = !!options.jump && !target.commit
+  const preview = !!options.preview || jump
   const id = tabId(target.path, target.commit)
   const from = activeTab()
   const existing = state.tabs.find((tab) => tab.id === id)
@@ -178,6 +204,10 @@ export function openTab(target: TabTarget, options: OpenOptions = {}) {
     if (target.side) existing.side = target.side
     if (target.mode) existing.mode = target.mode
     if (!preview) existing.preview = false
+    // A jump to a tab that was there before this jump: it was not the
+    // jump's to open, so back leaves it open. One inside the file on screen
+    // changes nothing about it.
+    if (jump && state.active !== id) existing.jumped = false
     activate(existing)
     land(existing, options.line)
     revealIf(target, options)
@@ -191,12 +221,14 @@ export function openTab(target: TabTarget, options: OpenOptions = {}) {
     side: target.commit ? undefined : (target.side ?? 'unstaged'),
     mode: target.mode ?? diffMode.mode,
     preview,
-    dirty: false
+    dirty: false,
+    ...(jump ? { jumped: true } : {})
   }
 
   // Stepping from one preview to the next is reading down a list, not going
-  // anywhere: only the first step of it is worth coming back to.
-  const replacingSelf = preview && !!from?.preview
+  // anywhere: only the first step of it is worth coming back to. A jump is
+  // always a step, and so is leaving the place a jump landed on.
+  const replacingSelf = preview && !!from?.preview && !jump && !from.jumped
   if (options.history !== false) {
     if (!replacingSelf) remember()
     // Not a step worth coming back to, but still somewhere new: what was
@@ -204,7 +236,7 @@ export function openTab(target: TabTarget, options: OpenOptions = {}) {
     else state.forward = []
   }
 
-  const old = preview ? state.tabs.findIndex((one) => one.preview) : -1
+  const old = preview ? previewSlot(jump) : -1
   if (old >= 0) {
     state.tabs.splice(old, 1, tab)
     forgetClosed()
@@ -219,6 +251,18 @@ export function openTab(target: TabTarget, options: OpenOptions = {}) {
 }
 
 /**
+ * The preview tab a new preview takes the place of. A jump's replaces the
+ * last jump's, if it is still untouched, and never a preview you opened
+ * yourself, so a jump closes nothing that was open before it. A single click
+ * replaces your own preview first, else a jump's.
+ */
+function previewSlot(jump: boolean) {
+  if (jump) return state.tabs.findIndex(closesOnBack)
+  const own = state.tabs.findIndex((one) => one.preview && !one.jumped)
+  return own >= 0 ? own : state.tabs.findIndex((one) => one.preview)
+}
+
+/**
  * What brings the Files tree forward on a file. `useFileTree` hands it over
  * when it loads: importing it from here would be a cycle through `useGit`,
  * which reads the tabs as it starts.
@@ -230,9 +274,9 @@ export function setFileRevealer(reveal: (path: string) => void) {
 }
 
 /**
- * Brings the Files tree forward on a file that was looked for. The tree
- * itself reveals whatever tab is active whenever it is on screen, so
- * `ifShown` needs nothing here.
+ * Brings the Files tree forward on a file that was looked for. Following the
+ * active tab otherwise is the tree's own choice ("Always select opened
+ * file"), so `ifShown` needs nothing here.
  */
 function revealIf(target: TabTarget, options: OpenOptions) {
   if (options.reveal === 'switch' && !target.commit) revealInFiles(target.path)
@@ -311,10 +355,12 @@ export function selectTab(id: string | null) {
   activate(tab)
 }
 
-/** Keeps a preview tab, so the next single click opens beside it. */
+/** Keeps a preview tab, so the next single click opens beside it, and back leaves it open. */
 export function pinTab(id: string) {
   const tab = state.tabs.find((one) => one.id === id)
-  if (tab) tab.preview = false
+  if (!tab) return
+  tab.preview = false
+  tab.jumped = false
 }
 
 /** Back to the graph. The file tabs stay where they are. */
@@ -373,24 +419,35 @@ function forgetClosed() {
   pruneWarm(state.tabs.map((tab) => tab.id))
 }
 
-/** Goes to a place: the graph, a tab that is open, or one closed since. */
-function go(place: Place) {
+/**
+ * Goes to a place: the graph, a tab that is open, or one closed since. A tab
+ * opened again goes at `at` (where a tab back just closed was), else at the
+ * end; one that was a jump's comes back as one, in the preview tab.
+ */
+function go(place: Place, at?: number) {
   if (place.tab === null) {
     activate(null)
     return
   }
   let tab = state.tabs.find((one) => one.id === place.tab)
   if (!tab && place.path) {
+    const jumped = !!place.jumped && !place.commit
     tab = {
       id: place.tab,
       path: place.path,
       commit: place.commit,
       side: place.commit ? undefined : (place.side ?? 'unstaged'),
       mode: place.mode ?? diffMode.mode,
-      preview: false,
-      dirty: false
+      preview: jumped,
+      dirty: false,
+      ...(jumped ? { jumped: true } : {})
     }
-    state.tabs.push(tab)
+    const old = jumped ? previewSlot(true) : -1
+    if (old >= 0) {
+      state.tabs.splice(old, 1, tab)
+      forgetClosed()
+    } else if (at !== undefined) state.tabs.splice(Math.min(at, state.tabs.length), 0, tab)
+    else state.tabs.push(tab)
   }
   if (!tab) return
   activate(tab)
@@ -399,14 +456,26 @@ function go(place: Place) {
   if (!tab.commit) revealInFiles(tab.path)
 }
 
-/** One step back. Places the window is already at are skipped. */
+/**
+ * One step back. Places the window is already at are skipped. Going back out
+ * of a tab a jump opened, not kept or changed since (`closesOnBack`), closes
+ * it: forward opens it again, at the same line, as a jump's tab once more.
+ */
 export function goBack() {
-  const here = placeOf(activeTab())
+  const from = activeTab()
+  const here = placeOf(from)
   while (state.back.length) {
     const place = state.back.pop()!
     if (samePlace(place, here)) continue
     state.forward.push(here)
     capped(state.forward)
+    if (from && place.tab !== from.id && closesOnBack(from)) {
+      const at = state.tabs.indexOf(from)
+      state.tabs.splice(at, 1)
+      forgetClosed()
+      go(place, at)
+      return true
+    }
     go(place)
     return true
   }

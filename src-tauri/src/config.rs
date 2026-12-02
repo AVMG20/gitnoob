@@ -180,6 +180,20 @@ pub struct Global {
     /// unreadable.
     #[serde(default = "default_code_font", deserialize_with = "code_font_in_range")]
     pub editor_font_size: u32,
+    /// The face code is set in: `jetbrains-mono` (bundled, the default),
+    /// `fira-code` (bundled), `system` (the platform's monospace), or the name
+    /// of a font installed on the machine. Trimmed and cut to 64 characters on
+    /// the way in; an empty one is the default.
+    #[serde(default = "default_code_face", deserialize_with = "code_face_trimmed")]
+    pub code_font: String,
+    /// Ligatures in code, for the faces that have them. Off by default, as in
+    /// the JetBrains IDEs.
+    #[serde(default)]
+    pub code_ligatures: bool,
+    /// Dots for spaces and arrows for tabs in the editor. Whitespace at the end
+    /// of a line is marked either way.
+    #[serde(default)]
+    pub show_whitespace: bool,
     /// Check the signature on every commit the graph draws. Off by default:
     /// it is a `git log` that runs gpg or ssh-keygen once per commit, and on a
     /// large page that is the slowest thing on the screen.
@@ -464,6 +478,24 @@ fn code_font_in_range<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, 
     let size = <u32 as Deserialize>::deserialize(from)?;
     Ok(size.clamp(CODE_FONT_MIN, CODE_FONT_MAX))
 }
+
+fn default_code_face() -> String {
+    "jetbrains-mono".into()
+}
+
+/// The longest font name kept. Nothing real is longer, and the window puts
+/// the name into a style.
+const CODE_FACE_MAX: usize = 64;
+
+fn code_face_trimmed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let face = <String as Deserialize>::deserialize(from)?;
+    let face: String = face.trim().chars().take(CODE_FACE_MAX).collect();
+    Ok(if face.is_empty() {
+        default_code_face()
+    } else {
+        face
+    })
+}
 fn default_page_size() -> usize {
     500
 }
@@ -543,6 +575,9 @@ impl Default for Global {
             indent_size: default_indent_size(),
             tab_width: default_indent_size(),
             editor_font_size: default_code_font(),
+            code_font: default_code_face(),
+            code_ligatures: false,
+            show_whitespace: false,
             verify_signatures: false,
             worktree_replaces_tab: false,
             window: None,
@@ -1256,6 +1291,29 @@ mod tests {
         // Written back as it was read.
         let text = serde_json::to_string(&set).unwrap();
         assert!(text.contains(r#""editor_font_size":15"#));
+    }
+
+    #[test]
+    fn the_code_face_and_its_switches_default_and_are_kept_tidy() {
+        let global: Global = serde_json::from_str("{}").unwrap();
+        assert_eq!(global.code_font, "jetbrains-mono");
+        assert!(!global.code_ligatures);
+        assert!(!global.show_whitespace);
+        let blank: Global = serde_json::from_str(r#"{"code_font": "   "}"#).unwrap();
+        assert_eq!(blank.code_font, "jetbrains-mono");
+        let named: Global = serde_json::from_str(
+            r#"{"code_font": "  Iosevka Term  ", "code_ligatures": true, "show_whitespace": true}"#,
+        )
+        .unwrap();
+        assert_eq!(named.code_font, "Iosevka Term");
+        assert!(named.code_ligatures);
+        assert!(named.show_whitespace);
+        let long: Global = serde_json::from_str(&format!(r#"{{"code_font": "{}"}}"#, "x".repeat(300))).unwrap();
+        assert_eq!(long.code_font.chars().count(), CODE_FACE_MAX);
+        // Written back as it was read.
+        let text = serde_json::to_string(&named).unwrap();
+        assert!(text.contains(r#""code_font":"Iosevka Term""#));
+        assert!(text.contains(r#""code_ligatures":true"#));
     }
 
     #[test]

@@ -58,6 +58,9 @@ tree-sitter-typescript = "0.23"
 tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"
 tree-sitter-go = "0.25"
+# Cargo.toml and Cargo.lock, read to find the crates a Rust file can name
+# (cargo.rs). Already in the tree through Tauri's build.
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 # Updating in place. The bundle the pipeline built is signed with the key whose
 # public half is in tauri.conf.json, and the plugin refuses anything that does

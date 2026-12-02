@@ -84,7 +84,7 @@ export const READONLY_REASONS: Record<string, string> = {
  * tab strip uses, where nothing has been read yet.
  */
 export function isDependencyPath(path: string): boolean {
-  return /(^|\/)(vendor|node_modules)\//.test(path)
+  return /(^|\/)(vendor|node_modules)\//.test(path) || path.startsWith('~cargo/')
 }
 
 export function headerState(file: HeaderFile, status: HeaderStatus, tab: HeaderTab): HeaderState {
@@ -111,11 +111,17 @@ export function headerState(file: HeaderFile, status: HeaderStatus, tab: HeaderT
     return { kind: 'missing', badges: [], counts: false, modes: false, actions: [], commit: null }
   }
 
-  // In vendor/ or node_modules/: read, never edited, and nothing for git.
+  // In vendor/ or node_modules/, or a Rust crate's source from cargo's
+  // registry: read, never edited, and nothing for git.
   if (readonly === 'dependency' && !staged && !unstaged) {
+    const crate = file.path.startsWith('~cargo/')
     return {
       kind: 'ignored',
-      badges: [{ text: 'vendor', tone: 'dependency', title: READONLY_REASONS.dependency }],
+      badges: [
+        crate
+          ? { text: 'crate', tone: 'dependency', title: 'A Rust crate’s source, where cargo put it: read-only.' }
+          : { text: 'vendor', tone: 'dependency', title: READONLY_REASONS.dependency }
+      ],
       counts: false,
       modes: false,
       actions: [],

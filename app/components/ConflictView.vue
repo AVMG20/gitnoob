@@ -1945,9 +1945,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 .pane-body {
   overflow: auto;
   min-height: 0;
-  font-family: var(--mono);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: var(--code-size, 12px);
-  line-height: var(--code-row, 18px);
+  line-height: var(--code-row, 16px);
 }
 
 .rows {
@@ -1964,7 +1965,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 .row {
   display: flex;
   align-items: flex-start;
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
   tab-size: 4;
 }
 
@@ -1977,7 +1978,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
   gap: 4px;
   flex: none;
   width: 44px;
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
   padding: 0 8px 0 6px;
   color: var(--text-faint);
   user-select: none;
@@ -2069,7 +2070,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 /* Where one side simply has fewer lines than the other. Drawn rather than
    left blank: the gap is what tells you the sides are still lined up. */
 .filler code.hatch {
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
   background-image: repeating-linear-gradient(
     135deg,
     color-mix(in srgb, var(--text-faint) 22%, transparent) 0 1px,

@@ -7,6 +7,7 @@ import { codeRow, markedLines, wasRuns, windowOf, type Line } from '~/composable
 import { useContextMenu } from '~/composables/useContextMenu'
 import { tint } from '~/composables/useAvatars'
 import { markHtml, type FindMarks } from '~/composables/useFind'
+import { detectIndent, languageIndent } from '~/composables/indentation'
 
 const props = defineProps<{
   diff: FileDiff | null
@@ -155,6 +156,58 @@ function paint(at: number) {
   const find = props.find
   if (!find?.query) return html
   return markHtml(html, find.query, find.matchCase, find.row === at - 1 ? find.nth : null)
+}
+
+// --- indent guides
+//
+// The editor's faint line down each indent level, drawn the same way: a
+// background on the line's text, one layer per level.
+const guideUnit = computed(() => {
+  const found = (props.text ? detectIndent(props.text) : null) ?? languageIndent(props.diff?.path ?? '')
+  return found ? (found.tabs ? 4 : Math.max(1, found.size)) : 4
+})
+
+/** How many guides each line has: blank lines take the shallower of their neighbours. */
+const guides = computed(() => {
+  const unit = guideUnit.value
+  const depths = source.value.map((text) => {
+    let column = 0
+    for (const char of text) {
+      if (char === ' ') column++
+      else if (char === '\t') column += 4 - (column % 4)
+      else return column
+    }
+    return null
+  })
+  const out: number[] = new Array(depths.length).fill(0)
+  let previous = 0
+  for (let at = 0; at < depths.length; at++) {
+    const own = depths[at]
+    if (own !== null && own !== undefined) {
+      previous = own
+      out[at] = Math.floor(own / unit)
+      continue
+    }
+    let next = 0
+    for (let ahead = at + 1; ahead < depths.length && ahead < at + 400; ahead++) {
+      const found = depths[ahead]
+      if (found !== null && found !== undefined) {
+        next = found
+        break
+      }
+    }
+    out[at] = Math.floor(Math.min(previous, next) / unit)
+  }
+  return out
+})
+
+function guideStyle(number: number) {
+  const levels = guides.value[number - 1] ?? 0
+  if (!levels) return undefined
+  const unit = guideUnit.value
+  const layers = Array.from({ length: levels }, () => 'linear-gradient(var(--fv-guide), var(--fv-guide))')
+  const places = Array.from({ length: levels }, (_, level) => `calc(6px + ${level * unit}ch) 0`)
+  return { backgroundImage: layers.join(', '), backgroundPosition: places.join(', ') }
 }
 
 // --- only what is on screen
@@ -384,7 +437,7 @@ function onNumbers(event: MouseEvent, run?: BlameRun) {
             </span>
           </span>
         </span>
-        <span class="text" v-html="paint(line.number)" />
+        <span class="text" :style="guideStyle(line.number)" v-html="paint(line.number)" />
       </div>
       </div>
     </template>
@@ -393,9 +446,11 @@ function onNumbers(event: MouseEvent, run?: BlameRun) {
 
 <style scoped>
 .file {
-  font-family: var(--mono);
+  --fv-guide: color-mix(in srgb, var(--text-faint) 22%, transparent);
+  font-family: var(--code-font);
+  font-variant-ligatures: var(--code-ligatures);
   font-size: var(--code-size, 12px);
-  line-height: var(--code-row, 18px);
+  line-height: var(--code-row, 16px);
 }
 
 .note {
@@ -408,7 +463,7 @@ function onNumbers(event: MouseEvent, run?: BlameRun) {
   display: flex;
   align-items: flex-start;
   white-space: pre;
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
 }
 
 /* Wide enough for the longest line in the file and tall enough for none of it,
@@ -430,11 +485,11 @@ function onNumbers(event: MouseEvent, run?: BlameRun) {
   gap: 5px;
   flex: none;
   width: 178px;
-  height: var(--code-row, 18px);
+  height: var(--code-row, 16px);
   padding: 0 8px 0 6px;
   font-family: var(--font);
   font-size: 11px;
-  line-height: var(--code-row, 18px);
+  line-height: var(--code-row, 16px);
   color: var(--text-dim);
   text-align: left;
   border-right: 1px solid var(--line-soft);
@@ -500,7 +555,7 @@ button.chip:disabled {
   flex: none;
   width: 3px;
   align-self: stretch;
-  margin-right: 8px;
+  margin: 0 2px;
 }
 
 /* Three pixels is a mark, not a target. The bar keeps its width and takes its
@@ -626,10 +681,12 @@ button.chip:disabled {
   white-space: pre;
 }
 
+/* Set as the editor's gutter is: the numbers, the bar, room where the editor
+   has its fold chevrons, and a hairline before the code. */
 .no {
   flex: none;
-  width: 46px;
-  padding-right: 9px;
+  width: 48px;
+  padding-right: 4px;
   text-align: right;
   color: var(--text-faint);
   user-select: none;
@@ -642,7 +699,12 @@ button.chip:disabled {
    instead, where the hidden gauge above has already made room for them. */
 .text {
   flex: 1;
+  margin-left: 16px;
+  padding-left: 6px;
   padding-right: 16px;
   white-space: pre;
+  border-left: 1px solid color-mix(in srgb, var(--line-soft) 55%, transparent);
+  background-size: 1px 100%;
+  background-repeat: no-repeat;
 }
 </style>

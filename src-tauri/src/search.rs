@@ -45,9 +45,10 @@ pub struct SearchOptions {
     /// File masks, `*.php` or `*.php, *.vue`. A mask with a `/` in it is
     /// matched against the whole path, one without against the file name.
     pub glob: String,
-    /// Only the files in this folder, relative to the work tree. A folder git
-    /// ignores (`vendor/magento/module-catalog`, `generated`) is searched
-    /// whole, whatever `ignored` and `dependencies` say.
+    /// Only the files in this folder, relative to the work tree, and all of
+    /// them, whatever `ignored` and `dependencies` say: a folder git ignores
+    /// (`vendor/magento/module-catalog`, `generated`) is searched whole, and
+    /// a folder of the project with the files git ignores in it.
     pub scope: String,
     /// The files git ignores too, outside the dependencies, after the
     /// project's.
@@ -324,7 +325,8 @@ pub fn search(
 /// `/generated/*`), is searched whole with no toggle: from the kept list of
 /// dependencies or ignored files when there is a complete one, else by
 /// walking just that folder (and the kept list is built meanwhile for next
-/// time). `None` when `stop` said to give up during that walk.
+/// time). Any other folder gets what git ignores inside it too, toggle or
+/// not, build output aside. `None` when `stop` said to give up during a walk.
 pub fn paths_to_search(
     root: &Path,
     options: &SearchOptions,
@@ -394,6 +396,23 @@ pub fn paths_to_search(
                     .filter(|path| !seen.contains(path))
                     .collect();
                 take(&mut ranked, 1, &fresh);
+            }
+        }
+    } else if !scope.is_empty() {
+        // A folder of the project: what git ignores in it as well, whatever
+        // the toggle says. Picking a folder asks for what is in it, and
+        // `app/etc/env.php` is in `app`. The dependencies are not in it.
+        match files::ignored_walk_kept(root) {
+            Some(walked) if walked.complete => take(&mut ranked, 1, &walked.paths),
+            _ => {
+                let root_path = root.to_path_buf();
+                std::thread::spawn(move || {
+                    let _ = files::ignored_files(&root_path);
+                });
+                let Some(found) = files::ignored_under(root, &scope, stop)? else {
+                    return Ok(None);
+                };
+                take(&mut ranked, 1, &found);
             }
         }
     } else {

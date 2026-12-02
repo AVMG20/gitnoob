@@ -16,6 +16,7 @@ export type ShortcutGroup =
   | 'The commit list'
   | 'Changes and diffs'
   | 'Files and editing'
+  | 'In the editor'
   | 'Projects and windows'
 
 export interface Shortcut {
@@ -54,6 +55,8 @@ const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('
 const ANYWHERE = 'Anywhere in the window'
 const WORKING = 'While the working tree is shown'
 const CODE = 'Over code: the editor, a diff, the search preview'
+/** CodeMirror's own keys: handled inside the editor, never by the window. */
+const EDITOR = 'With the caret in the editor'
 
 export const SHORTCUTS: Shortcut[] = [
   // Repository
@@ -124,7 +127,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'work.previous', keys: 'mod+alt+ArrowUp', label: 'Open the previous changed file', where: WORKING, group: 'Changes and diffs', editor: true },
 
   // Files and editing
-  { id: 'search.text', keys: 'mod+shift+f', label: 'Search inside files', where: ANYWHERE, group: 'Files and editing', note: 'Starts from the text selected in the editor. With a folder selected in the Files tree, searches inside that folder only. Press it again in the window to switch.', editor: true },
+  { id: 'search.text', keys: 'mod+shift+f', label: 'Search inside files', where: ANYWHERE, group: 'Files and editing', note: `Starts from the text selected in the editor. With a folder selected in the Files tree, searches everything inside that folder, vendor/ and ignored files included; a file in vendor/ searches its package. ${isMac ? '⌥G and ⌥D' : 'Alt+G and Alt+D'} in the window add ignored files and dependencies. Press it again in the window to switch.`, editor: true },
   { id: 'search.files', keys: 'mod+shift+n', label: 'Find a file by name', where: ANYWHERE, group: 'Files and editing', note: 'Fuzzy, on the whole path. Folders too: one named what you typed comes first, and picking it shows it in the Files tree. Add :42 to open at line 42.', editor: true },
   { id: 'search.symbols', keys: 'mod+alt+o', label: 'Find a class, function or method', where: ANYWHERE, group: 'Files and editing', note: 'Fuzzy on the name; capitals match capitals, so MECC finds MakeExactConnectionCommand. Opens at the definition.', editor: true },
   { id: 'files.recent', keys: 'mod+e', label: 'Recent files', where: ANYWHERE, group: 'Files and editing', editor: true },
@@ -141,7 +144,29 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'editor.fontBigger', keys: 'mod+=', label: 'Make the code larger', where: CODE, group: 'Files and editing', note: 'Every view of code at once, by a pixel. Anywhere else the same key makes the whole window larger.', editor: true, inPlaceOf: 'zoom.in' },
   { id: 'editor.fontSmaller', keys: 'mod+-', label: 'Make the code smaller', where: CODE, group: 'Files and editing', editor: true, inPlaceOf: 'zoom.out' },
   { id: 'editor.fontReset', keys: 'mod+0', label: 'Code back to its standard size', where: CODE, group: 'Files and editing', note: 'Settings → Editor has the size as a number.', editor: true, inPlaceOf: 'zoom.reset' },
-  { id: 'graph.show', keys: 'Escape', label: 'Back to the graph', where: 'An open file', group: 'Files and editing', note: 'The file stays open in its tab. Closes the find box first when it is open.' }
+  { id: 'graph.show', keys: 'Escape', label: 'Back to the graph', where: 'An open file', group: 'Files and editing', note: 'The file stays open in its tab. Closes the find box first when it is open.' },
+
+  // In the editor. CodeMirror runs these (`editorCommands.ts`); they are
+  // PhpStorm's keys where the app has not given the key to something else.
+  // ⌥↑/↓ are next and previous change and ⌘D is Diff and File, so growing
+  // the selection and duplicating have other keys here.
+  { id: 'editor.selectNext', keys: isMac ? 'ctrl+g' : 'alt+j', label: 'Select the next occurrence, with a caret of its own', where: EDITOR, group: 'In the editor', note: 'With nothing selected it selects the word at the caret first. Type and every one changes.' },
+  { id: 'editor.unselectNext', keys: isMac ? 'ctrl+shift+g' : 'alt+shift+j', label: 'Let go of the occurrence selected last', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.selectAll', keys: isMac ? 'ctrl+mod+g' : 'ctrl+alt+shift+j', label: 'Select every occurrence', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.addCaret', keys: 'alt+click', label: 'Add a caret, or take one away', where: EDITOR, group: 'In the editor', note: '⌥-drag selects a block, column by column.' },
+  { id: 'editor.grow', keys: isMac ? 'ctrl+w' : 'alt+shift+ArrowRight', label: 'Grow the selection to the code around it', where: EDITOR, group: 'In the editor', note: 'A name, then the expression, the statement, the block. PhpStorm has this on ⌥↑, which is the previous change here.' },
+  { id: 'editor.shrink', keys: isMac ? 'ctrl+shift+w' : 'alt+shift+ArrowLeft', label: 'Shrink it back', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.lineUp', keys: 'alt+shift+ArrowUp', label: 'Move the line up', where: EDITOR, group: 'In the editor', note: 'Every selected line moves together.' },
+  { id: 'editor.lineDown', keys: 'alt+shift+ArrowDown', label: 'Move the line down', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.duplicate', keys: 'mod+shift+d', label: 'Duplicate the line, or the selection', where: EDITOR, group: 'In the editor', note: 'PhpStorm has it on ⌘D, which switches Diff and File here.' },
+  { id: 'editor.deleteLine', keys: isMac ? 'mod+backspace' : 'mod+shift+k', label: 'Delete the line', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.comment', keys: 'mod+/', label: 'Comment or uncomment the line', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.blockComment', keys: isMac ? 'mod+alt+/' : 'ctrl+shift+/', label: 'Comment or uncomment the selection as a block', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.fold', keys: isMac ? 'mod+alt+[' : 'ctrl+shift+[', label: 'Fold the block the caret is in', where: EDITOR, group: 'In the editor', note: 'Or the chevron beside it in the gutter. PhpStorm’s ⌘− is the code size here.' },
+  { id: 'editor.unfold', keys: isMac ? 'mod+alt+]' : 'ctrl+shift+]', label: 'Unfold it', where: EDITOR, group: 'In the editor', note: 'Or a click on the ⋯ it was folded into.' },
+  { id: 'editor.foldAll', keys: isMac ? 'mod+alt+shift+[' : 'ctrl+alt+[', label: 'Fold every block', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.unfoldAll', keys: isMac ? 'mod+alt+shift+]' : 'ctrl+alt+]', label: 'Unfold everything', where: EDITOR, group: 'In the editor' },
+  { id: 'editor.home', keys: 'Home', label: 'To the first character of the line, then to its very start', where: EDITOR, group: 'In the editor', note: isMac ? '⌘← does the same.' : undefined }
 ]
 
 /**
@@ -174,7 +199,8 @@ export function isRebindable(shortcut: Shortcut): boolean {
   if (shortcut.id === 'project.nth') return false
   // No key by default, and free to be given one.
   if (keys === '') return true
-  if (keys.includes('/') || keys.includes('…') || keys.includes('click')) return false
+  // `a/b` is two keys in one row; a chord that ends in `+/` is the slash key.
+  if (keys.replace(/\+\/$/, '').includes('/') || keys.includes('…') || /click|drag/.test(keys)) return false
   return /^(mod|alt|ctrl)\+/.test(keys)
 }
 
@@ -225,8 +251,12 @@ export function matchesShortcut(event: KeyboardEvent, id: string): boolean {
  */
 const WORKING_TOGETHER = new Set([WORKING, 'The commit message box', 'An open working-tree file'])
 
+/** Where the editor's own keys are live: with the caret in it, over an open file. */
+const EDITOR_TOGETHER = new Set([EDITOR, 'The editor', 'An open file', CODE])
+
 function together(a: string, b: string) {
   if (a === b || a === ANYWHERE || b === ANYWHERE) return true
+  if ((a === EDITOR || b === EDITOR) && EDITOR_TOGETHER.has(a) && EDITOR_TOGETHER.has(b)) return true
   return WORKING_TOGETHER.has(a) && WORKING_TOGETHER.has(b)
 }
 
@@ -264,6 +294,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   'The commit list',
   'Changes and diffs',
   'Files and editing',
+  'In the editor',
   'Projects and windows'
 ]
 

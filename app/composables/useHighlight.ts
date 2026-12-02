@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { bundledLanguages, bundledLanguagesInfo, createHighlighter, type Highlighter } from 'shiki'
+import { isDockerfile } from './dockerfileLanguage'
 
 /**
  * Colour for code, from Shiki.
@@ -361,7 +362,7 @@ const BY_EXTENSION: Record<string, string> = {
   dart: 'dart',
   diff: 'diff',
   ejs: 'html',
-  env: 'ini',
+  env: 'dotenv',
   erb: 'erb',
   erl: 'erlang',
   ex: 'elixir',
@@ -467,7 +468,7 @@ const BY_NAME: Record<string, string> = {
   '.bashrc': 'bash',
   '.dockerignore': 'ini',
   '.editorconfig': 'ini',
-  '.env': 'ini',
+  '.env': 'dotenv',
   '.eslintrc': 'json',
   '.gitattributes': 'ini',
   '.gitconfig': 'ini',
@@ -478,8 +479,20 @@ const BY_NAME: Record<string, string> = {
   '.profile': 'bash',
   '.vimrc': 'viml',
   '.zshrc': 'bash',
+  'bun.lock': 'json',
   'cargo.lock': 'toml',
+  'composer.lock': 'json',
+  'deno.lock': 'json',
+  'flake.lock': 'json',
+  'pdm.lock': 'toml',
+  'pipfile.lock': 'json',
+  'podfile.lock': 'yaml',
+  'poetry.lock': 'toml',
+  'pubspec.lock': 'yaml',
+  'uv.lock': 'toml',
+  'yarn.lock': 'yaml',
   'cmakelists.txt': 'cmake',
+  containerfile: 'docker',
   dockerfile: 'docker',
   gemfile: 'ruby',
   justfile: 'make',
@@ -555,6 +568,7 @@ export function labelFor(path: string) {
   if (BY_NAME[name]) return name
   // Coloured as PHP, but a view, not a class: `.php` alone would say otherwise.
   if (name.endsWith('.blade.php')) return 'blade template'
+  if (isDockerfile(name)) return 'dockerfile'
   const extension = extensionOf(name)
   const base = dotfileBase(name)
   // What follows a dotfile's own name is a label only where it names a type we
@@ -571,7 +585,7 @@ export function languageFor(path: string) {
   if (byExtension) return byExtension
   // `Dockerfile.prod` is a Dockerfile: what follows the name is which
   // environment it builds, not what kind of file it is.
-  if (file.startsWith('dockerfile.')) return BY_NAME.dockerfile ?? null
+  if (isDockerfile(file)) return BY_NAME.dockerfile ?? null
   const base = dotfileBase(file)
   return (base ? BY_NAME[base] : null) ?? null
 }

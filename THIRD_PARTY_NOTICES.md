@@ -17,4 +17,18 @@ gitnoob runs it as a sidecar for the "Magento wiring" view of a class. The macOS
 - Copyright 2016 The Inter Project Authors
 - Licence: SIL Open Font License 1.1 (OFL-1.1), full text in [licenses/Inter-OFL-1.1.txt](licenses/Inter-OFL-1.1.txt)
 
+## JetBrains Mono
+
+- The default typeface for code, bundled through `@fontsource-variable/jetbrains-mono`
+- Source: https://github.com/JetBrains/JetBrainsMono
+- Copyright 2020 The JetBrains Mono Project Authors
+- Licence: SIL Open Font License 1.1 (OFL-1.1), full text in [licenses/JetBrainsMono-OFL-1.1.txt](licenses/JetBrainsMono-OFL-1.1.txt)
+
+## Fira Code
+
+- A typeface for code that can be picked in Settings → Editor, bundled through `@fontsource-variable/fira-code`
+- Source: https://github.com/tonsky/FiraCode
+- Copyright 2014-2020 The Fira Code Project Authors
+- Licence: SIL Open Font License 1.1 (OFL-1.1), full text in [licenses/FiraCode-OFL-1.1.txt](licenses/FiraCode-OFL-1.1.txt)
+
 The npm packages and Rust crates compiled into the app carry their own licences (MIT, Apache-2.0, ISC and similar); their notices are in each package's source.

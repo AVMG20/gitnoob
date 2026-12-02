@@ -22,11 +22,19 @@ import type { DiffHunk, DiffLine, FileDiff } from './useGit'
 export const codeFont = ref(12)
 
 /**
- * One row of code: one and a half times the font, 18 px at the standard 12.
- * Read at the time it is needed, never kept, so rows follow ⌘+ and ⌘−.
+ * How much taller a row of code is than its font. 1.35 is about where an IDE
+ * sets it: a row of 16 px at the standard 12. It was 1.5, which left a file
+ * looking double-spaced next to PhpStorm's.
+ */
+export const CODE_ROW_FACTOR = 1.35
+
+/**
+ * One row of code, in whole pixels so rows placed by arithmetic and rows the
+ * browser lays out land on the same lines. Read at the time it is needed,
+ * never kept, so rows follow ⌘+ and ⌘−.
  */
 export function codeRow(font = codeFont.value) {
-  return Math.round(font * 1.5)
+  return Math.round(font * CODE_ROW_FACTOR)
 }
 
 /** A hunk heading: one line of text, its padding, and the rule above and below. */
@@ -284,12 +292,26 @@ export function wasRuns(lines: Line[]): Map<number, WasRun> {
  * One bar on the strip beside the scrollbar, in fractions of the whole.
  *
  * The first four say what happened to a line, which is what a diff has to
- * report. The last three are the conflict resolver's, where the question is not
+ * report. The next three are the conflict resolver's, where the question is not
  * what changed but what still wants an answer: a region nobody has looked at,
- * one that has been decided, and one set to be dropped entirely.
+ * one that has been decided, and one set to be dropped entirely. The last four
+ * are the editor's (`editorRuler.ts`).
  */
 export interface Mark {
-  kind: 'added' | 'changed' | 'removed' | 'gone' | 'open' | 'settled' | 'dropped'
+  kind:
+    | 'added'
+    | 'changed'
+    | 'removed'
+    | 'gone'
+    | 'open'
+    | 'settled'
+    | 'dropped'
+    // The editor's: the find box's matches (the current one apart), the other
+    // uses of the name under the caret, and where the caret is.
+    | 'find'
+    | 'findNow'
+    | 'occurrence'
+    | 'caret'
   top: number
   height: number
 }

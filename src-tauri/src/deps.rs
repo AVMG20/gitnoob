@@ -15,8 +15,8 @@
 //! - TypeScript and JavaScript: a bare import goes through `node_modules`,
 //!   the package's `types`, `exports` or `main`, and the exported name is
 //!   found in that file, one `export … from` deep.
-//! - Rust: the crates are in cargo's registry, outside the work tree, so they
-//!   are not followed.
+//! - Rust: `rustnav.rs` follows the module tree and the crates cargo put in
+//!   its registry (`cargo.rs`), which the window opens as `~cargo/…` paths.
 //!
 //! Every path is checked by [`files::resolve`], so a link that leads out of
 //! the work tree (a Composer path repository, a pnpm store elsewhere) is
@@ -63,6 +63,10 @@ pub struct Jump {
 /// Whether a path is a dependency: inside a `vendor` or `node_modules`
 /// folder that git ignores. Read-only in the editor, never counted.
 pub fn is_dependency(root: &Path, relative: &str) -> bool {
+    // A Rust crate's source outside the work tree (cargo.rs).
+    if crate::cargo::is_virtual(relative) {
+        return true;
+    }
     let inside = relative
         .split('/')
         .any(|part| part == "vendor" || part == "node_modules");
