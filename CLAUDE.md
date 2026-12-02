@@ -46,3 +46,7 @@ Never launch `src-tauri/target/debug/gitnoob` directly. It shows a blank window.
 - Every change that touches git behaviour needs a Rust integration test against a real repo. UI changes get a `*.dom.test.ts`.
 - Run `npm run typecheck` before finishing. CI fails on any type error.
 - Do not commit or push unless asked.
+
+## Rust build output
+
+`target/` never shrinks on its own. Keep the `[profile.dev]` debug settings in `Cargo.toml` (`debug = "line-tables-only"`, dependencies `debug = false`). In a git worktree, run `cargo clean` there before you finish. Don't point `CARGO_TARGET_DIR` at a new folder per task.

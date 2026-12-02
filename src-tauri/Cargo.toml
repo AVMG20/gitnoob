@@ -97,3 +97,10 @@ webkit2gtk = "2.0"
 codegen-units = 1
 lto = true
 strip = true
+
+# Keep target/ small: line numbers only for our own code, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
