@@ -1308,7 +1308,8 @@ mod tests {
         assert_eq!(named.code_font, "Iosevka Term");
         assert!(named.code_ligatures);
         assert!(named.show_whitespace);
-        let long: Global = serde_json::from_str(&format!(r#"{{"code_font": "{}"}}"#, "x".repeat(300))).unwrap();
+        let long: Global =
+            serde_json::from_str(&format!(r#"{{"code_font": "{}"}}"#, "x".repeat(300))).unwrap();
         assert_eq!(long.code_font.chars().count(), CODE_FACE_MAX);
         // Written back as it was read.
         let text = serde_json::to_string(&named).unwrap();
