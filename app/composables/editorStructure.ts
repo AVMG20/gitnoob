@@ -51,6 +51,7 @@ const SCOPE_NODES: Record<string, ScopeKind> = {
   FunctionItem: 'function',
   MacroDefinition: 'macro',
   FunctionDecl: 'function',
+  FunctionLiteral: 'function',
   FunctionExpression: 'function',
   ArrowFunction: 'function',
   TypeAliasDeclaration: 'type',
@@ -119,6 +120,19 @@ function nameOf(node: SyntaxNode, state: EditorState): { name: string; at: Synta
       const id = childNamed(node, 'Identifier')
       return { name: id ? `${text(id)}!` : 'macro_rules!', at: id }
     }
+    case 'MethodDecl': {
+      // Go: `func (s *Server) Handle` reads as `Server.Handle`.
+      const method = childNamed(node, 'FieldName')
+      const receiver = childNamed(node, 'Parameters')
+      let owner = ''
+      receiver?.toTree().iterate({
+        enter(ref) {
+          if (owner) return false
+          if (ref.name === 'TypeName') owner = state.sliceDoc(receiver.from + ref.from, receiver.from + ref.to)
+        }
+      })
+      return { name: owner ? `${owner}.${text(method)}` : text(method), at: method }
+    }
     case 'RuleSet':
     case 'MediaStatement':
     case 'ImplItem': {
@@ -135,6 +149,10 @@ function nameOf(node: SyntaxNode, state: EditorState): { name: string; at: Synta
   // (`it('saves', () => …)` reads as `it('saves')`).
   const parent = node.parent
   if (!parent) return { name: '', at: null }
+  if (parent.name === 'VarDecl' || parent.name === 'VarSpec') {
+    const own = childNamed(parent, 'DefName')
+    if (own && own.from < node.from) return { name: text(own), at: own }
+  }
   if (parent.name === 'VariableDeclaration' || parent.name === 'Property') {
     const own = childNamed(parent, new Set(['VariableDefinition', 'PropertyDefinition']))
     if (own && own.from < node.from) return { name: text(own), at: own }
@@ -170,6 +188,11 @@ export function scopesAt(state: EditorState, pos: number, side: -1 | 1 = 1): Sco
     // A JSON or YAML key, or a JavaScript property, is only structure when it
     // holds a block of its own.
     if (kind === 'key' && endLine === line) continue
+    // Go: `type X struct` is a class, `type X interface` an interface.
+    if (node.name === 'TypeSpec') {
+      if (childNamed(node, 'StructType')) kind = 'class'
+      else if (childNamed(node, 'InterfaceType')) kind = 'interface'
+    }
     if (kind === 'function') {
       // Rust wraps an item with attributes in an `AttributeItem`; the block
       // it is in is above that.

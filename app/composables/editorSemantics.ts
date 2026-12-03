@@ -58,6 +58,8 @@ export const tryTag = Tag.define(t.operator)
 export const docCodeTag = Tag.define(t.docComment)
 /** `# Examples` in a doc comment. */
 export const docHeadingTag = Tag.define(t.docComment)
+/** `\n`, `\t`, `é` inside a string. */
+export const escapeTag = Tag.define(t.escape)
 
 const FUNCTIONS = new Set([
   'MethodDeclaration',
@@ -141,8 +143,10 @@ function docMarks(text: string, from: number, out: Mark[]) {
 
 /** What to paint over the lines from `from` to `to`, in order. */
 export function semanticMarks(state: EditorState, from: number, to: number): Mark[] {
-  if (syntaxTree(state).type.name === 'SourceFile' && state.facet(language)?.name === 'rust') {
-    return rustMarks(state, from, to)
+  if (syntaxTree(state).type.name === 'SourceFile') {
+    const lang = state.facet(language)?.name
+    if (lang === 'rust') return rustMarks(state, from, to)
+    if (lang === 'go') return goMarks(state, from, to)
   }
   const out: Mark[] = []
   const cache = new Map<number, Set<string>>()
@@ -535,6 +539,271 @@ export function rustMarks(state: EditorState, from: number, to: number): Mark[] 
           }
           if (up.name === 'FunctionItem') break
         }
+      }
+    }
+  })
+  return out
+}
+
+// --- Go --------------------------------------------------------------------------------
+
+/** The types every Go file has without an import. */
+const GO_PRIMITIVES = new Set([
+  'bool', 'byte', 'rune', 'string', 'error', 'any', 'comparable', 'int', 'int8', 'int16', 'int32', 'int64', 'uint',
+  'uint8', 'uint16', 'uint32', 'uint64', 'uintptr', 'float32', 'float64', 'complex64', 'complex128'
+])
+
+/**
+ * The calls whose first string is a format string: `fmt`'s, `log`'s, the
+ * testing package's, and the `…f` methods of the common loggers.
+ */
+const GO_FORMAT_CALLS = new Set([
+  'Printf', 'Sprintf', 'Fprintf', 'Errorf', 'Appendf', 'Fatalf', 'Panicf', 'Logf', 'Skipf', 'Infof', 'Warnf',
+  'Warningf', 'Errorf', 'Debugf', 'Tracef', 'Noticef', 'Criticalf', 'Scanf', 'Sscanf', 'Fscanf', 'Wrapf'
+])
+
+const GO_FUNCTIONS = new Set(['FunctionDecl', 'MethodDecl', 'FunctionLiteral'])
+const GO_GENERIC_OWNERS = new Set(['FunctionDecl', 'MethodDecl', 'TypeSpec'])
+
+/**
+ * The name a package is used by in code, from its import path:
+ * `github.com/a/b` is `b`, `…/v2` is the folder before it, `yaml.v3` is
+ * `yaml`, and `go-redis` is also `redis`, as such packages usually call
+ * themselves. Every guess is kept: a wrong one only colours a name that is
+ * not used.
+ */
+export function goPackageNames(path: string): string[] {
+  const parts = path.split('/').filter(Boolean)
+  let last = parts.pop() ?? ''
+  if (/^v\d+$/.test(last) && parts.length) last = parts.pop()!
+  const out = new Set<string>([last])
+  const bare = last.replace(/\.v\d+$/, '')
+  out.add(bare)
+  const trimmed = bare.replace(/^go-/, '').replace(/[-.]go$/, '')
+  out.add(trimmed)
+  out.add(trimmed.replace(/[-.]/g, ''))
+  out.add(trimmed.replace(/[-.]/g, '_'))
+  return [...out].filter((name) => /^[A-Za-z_]\w*$/.test(name))
+}
+
+/** The names the file's imports bring in, by the name code uses. */
+function goImports(state: EditorState): Set<string> {
+  const names = new Set<string>()
+  const top = syntaxTree(state).topNode
+  for (let decl = top.firstChild; decl; decl = decl.nextSibling) {
+    if (decl.name === 'PackageClause' || decl.name === 'LineComment' || decl.name === 'BlockComment') continue
+    if (decl.name !== 'ImportDecl') break
+    const specs: SyntaxNode[] = []
+    for (let child = decl.firstChild; child; child = child.nextSibling) {
+      if (child.name === 'ImportSpec') specs.push(child)
+      else if (child.name === 'SpecList') for (let spec = child.firstChild; spec; spec = spec.nextSibling) {
+        if (spec.name === 'ImportSpec') specs.push(spec)
+      }
+    }
+    for (const spec of specs) {
+      const alias = spec.getChild('DefName')
+      const path = spec.getChild('String')
+      if (alias) {
+        const own = state.sliceDoc(alias.from, alias.to)
+        if (own !== '_') names.add(own)
+      } else if (path) {
+        for (const name of goPackageNames(state.sliceDoc(path.from + 1, path.to - 1))) names.add(name)
+      }
+    }
+  }
+  return names
+}
+
+/** The names a Go function's parameters, receiver and named results bind. */
+function goParameters(fn: SyntaxNode, state: EditorState, cache: Map<number, Set<string>>): Set<string> {
+  const known = cache.get(fn.from)
+  if (known) return known
+  const names = new Set<string>()
+  for (let list = fn.firstChild; list; list = list.nextSibling) {
+    if (list.name === 'Block') break
+    if (list.name !== 'Parameters') continue
+    for (let param = list.firstChild; param; param = param.nextSibling) {
+      if (param.name !== 'Parameter') continue
+      for (let child = param.firstChild; child; child = child.nextSibling) {
+        if (child.name === 'DefName') names.add(state.sliceDoc(child.from, child.to))
+      }
+    }
+  }
+  cache.set(fn.from, names)
+  return names
+}
+
+/** The type parameters a `TypeParams` list declares, not their constraints. */
+function typeParamsOf(list: SyntaxNode, state: EditorState, into: Set<string>) {
+  for (let param = list.firstChild; param; param = param.nextSibling) {
+    if (param.name !== 'TypeParam') continue
+    // The last name is the constraint (`K comparable`), unless it is the only one.
+    const last = param.lastChild
+    for (let child = param.firstChild; child; child = child.nextSibling) {
+      if (child.name !== 'TypeName') continue
+      if (last && child.from === last.from && child.from !== param.from) continue
+      into.add(state.sliceDoc(child.from, child.to))
+    }
+  }
+}
+
+/** The generic parameters of the declarations around a node, a method's receiver's too. */
+function goGenerics(node: SyntaxNode, state: EditorState, cache: Map<number, Set<string>>): Set<string> {
+  const all = new Set<string>()
+  for (let up: SyntaxNode | null = node; up; up = up.parent) {
+    if (!GO_GENERIC_OWNERS.has(up.name)) continue
+    let own = cache.get(up.from)
+    if (!own) {
+      own = new Set<string>()
+      const list = up.getChild('TypeParams')
+      if (list) typeParamsOf(list, state, own)
+      // `func (b *Box[T]) Get() T`: the receiver names the type's parameters.
+      const receiver = up.name === 'MethodDecl' ? up.getChild('Parameters') : null
+      receiver?.toTree().iterate({
+        enter(ref) {
+          if (ref.name === 'TypeArgs') {
+            for (let arg = ref.node.firstChild; arg; arg = arg.nextSibling) {
+              if (arg.name === 'TypeName') {
+                own!.add(state.sliceDoc(receiver.from + arg.from, receiver.from + arg.to))
+              }
+            }
+          }
+        }
+      })
+      cache.set(up.from, own)
+    }
+    for (const name of own) all.add(name)
+  }
+  return all
+}
+
+/** `%v`, `%-8.2f`, `%[1]d`, `%%` in a format string. */
+function goFormatMarks(text: string, from: number, out: Mark[]) {
+  const verb = /%(?:%|[-+# 0]*(?:\[\d+\])?(?:\d+|\*)?(?:\.(?:\d+|\*)?)?(?:\[\d+\])?[a-zA-Z])/g
+  for (let match = verb.exec(text); match; match = verb.exec(text)) {
+    out.push({ from: from + match.index, to: from + match.index + match[0].length, tag: formatTag })
+  }
+}
+
+/** `\n`, `\x41`, `é`, `\101` in an interpreted string or a rune. */
+function goEscapeMarks(text: string, from: number, out: Mark[]) {
+  const escape = /\\(?:[abfnrtv\\'"]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{3})/g
+  for (let match = escape.exec(text); match; match = escape.exec(text)) {
+    out.push({ from: from + match.index, to: from + match.index + match[0].length, tag: escapeTag })
+  }
+}
+
+/** `json:"name,omitempty" db:"name"`: the keys of a struct tag. */
+function goStructTagMarks(text: string, from: number, out: Mark[]) {
+  const key = /(^|[\s`])([A-Za-z_][\w.-]*):"/g
+  for (let match = key.exec(text); match; match = key.exec(text)) {
+    const start = match.index + match[1]!.length
+    out.push({ from: from + start, to: from + start + match[2]!.length, tag: attributeTag })
+  }
+}
+
+/** The name a call is made by: `Printf` in `fmt.Printf(…)`, `log` in `log(…)`. */
+function goCallee(call: SyntaxNode, state: EditorState): string {
+  let callee = call.firstChild
+  if (callee?.name === 'ParameterizedExpr') callee = callee.firstChild
+  if (!callee) return ''
+  if (callee.name === 'VariableName') return state.sliceDoc(callee.from, callee.to)
+  if (callee.name === 'SelectorExpr') {
+    const field = callee.lastChild
+    return field?.name === 'FieldName' ? state.sliceDoc(field.from, field.to) : ''
+  }
+  return ''
+}
+
+export function goMarks(state: EditorState, from: number, to: number): Mark[] {
+  const out: Mark[] = []
+  const params = new Map<number, Set<string>>()
+  const generics = new Map<number, Set<string>>()
+  const imports = goImports(state)
+  const text = (node: SyntaxNode) => state.sliceDoc(node.from, node.to)
+  /** Whether a parameter of a function around the node is called `own`. */
+  const isParameter = (node: SyntaxNode, own: string) => {
+    for (let up = node.parent; up; up = up.parent) {
+      if (GO_FUNCTIONS.has(up.name) && goParameters(up, state, params).has(own)) return true
+    }
+    return false
+  }
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter(ref) {
+      const name = ref.name
+      const node = ref.node
+      const parent = node.parent?.name ?? ''
+      if (name === 'LineComment' || name === 'BlockComment') return false
+      if (name === 'String' || name === 'Rune') {
+        const own = text(node)
+        if (own.startsWith('`')) {
+          if (parent === 'FieldDecl') goStructTagMarks(own, node.from, out)
+        } else {
+          goEscapeMarks(own, node.from, out)
+        }
+        if (name === 'String' && parent === 'Arguments' && node.parent?.parent?.name === 'CallExpr') {
+          // The format string: the first string among the first two arguments
+          // (`Fprintf(w, "…")`).
+          const call = node.parent.parent
+          if (GO_FORMAT_CALLS.has(goCallee(call, state))) {
+            let seen = 0
+            for (let arg = node.parent.firstChild; arg; arg = arg.nextSibling) {
+              if (arg.name === '(' || arg.name === ',') continue
+              if (arg.name === 'String') {
+                if (arg.from === node.from) goFormatMarks(own, node.from, out)
+                break
+              }
+              if (++seen >= 2) break
+            }
+          }
+        }
+        return false
+      }
+      if (name === 'TypeName') {
+        const own = text(node)
+        if (parent === 'QualifiedType') return
+        if (GO_PRIMITIVES.has(own) && !goGenerics(node, state, generics).has(own)) {
+          out.push({ from: node.from, to: node.to, tag: primitiveTag })
+        } else if (goGenerics(node, state, generics).has(own)) {
+          out.push({ from: node.from, to: node.to, tag: typeParamTag })
+        }
+        return
+      }
+      if (name === 'DefName') {
+        const own = text(node)
+        if (ALL_CAPS.test(own) && parent !== 'TypeSpec') out.push({ from: node.from, to: node.to, tag: constantTag })
+        return
+      }
+      if (name === 'VariableName') {
+        const own = text(node)
+        if (own === 'iota') {
+          out.push({ from: node.from, to: node.to, tag: constantTag })
+          return
+        }
+        if (parent === 'Key') return
+        // `pkg.Name`: the package, unless a parameter has its name.
+        if (parent === 'SelectorExpr' && !node.prevSibling && imports.has(own) && !isParameter(node, own)) {
+          out.push({ from: node.from, to: node.to, tag: moduleTag })
+          return
+        }
+        // `string(b)`, `[]byte(s)`: a conversion names a type.
+        if (parent === 'CallExpr' && !node.prevSibling && GO_PRIMITIVES.has(own)) {
+          out.push({ from: node.from, to: node.to, tag: primitiveTag })
+          return
+        }
+        if (isParameter(node, own)) {
+          out.push({ from: node.from, to: node.to, tag: parameterTag })
+          return
+        }
+        if (ALL_CAPS.test(own)) out.push({ from: node.from, to: node.to, tag: constantTag })
+        return
+      }
+      if (name === 'FieldName' && parent === 'SelectorExpr') {
+        // `http.StatusOK`, `math.MAX_X`: a package's constant.
+        const own = text(node)
+        if (ALL_CAPS.test(own)) out.push({ from: node.from, to: node.to, tag: constantTag })
       }
     }
   })
