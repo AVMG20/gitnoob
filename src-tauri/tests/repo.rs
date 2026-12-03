@@ -8553,7 +8553,10 @@ class Checkout
         .expect("quick info for a call");
     assert_eq!(info.name, "rateFor");
     assert_eq!(info.kind, "method");
-    assert_eq!((info.path.as_str(), info.line), ("app/Billing/Rates.php", 13));
+    assert_eq!(
+        (info.path.as_str(), info.line),
+        ("app/Billing/Rates.php", 13)
+    );
     assert_eq!(
         info.signature,
         "public function rateFor(\n    string $country,\n    bool $reduced = false\n): float"
@@ -8565,7 +8568,10 @@ class Checkout
     assert_eq!(info.count, 1);
 
     // Unsaved text is what is read for the file it is asked about.
-    let edited = caller.replace("$rates->plain();", "$rates->plain();\n        $rates->plain();");
+    let edited = caller.replace(
+        "$rates->plain();",
+        "$rates->plain();\n        $rates->plain();",
+    );
     let offset = edited.rfind("plain()").unwrap() as u32 + 1;
     let info = symbols::quick_info(&state, "app/Billing/Checkout.php", offset, Some(&edited))
         .unwrap()
@@ -8575,9 +8581,11 @@ class Checkout
 
     // Nothing for a word that is not a name with a definition.
     let offset = caller.find("namespace").unwrap() as u32 + 1;
-    assert!(symbols::quick_info(&state, "app/Billing/Checkout.php", offset, None)
-        .unwrap()
-        .is_none());
+    assert!(
+        symbols::quick_info(&state, "app/Billing/Checkout.php", offset, None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -14907,7 +14915,14 @@ fn rust_usages_of_a_method_are_the_calls_on_its_type() {
     let world = rust_world("rust-usages");
     let state = world.sandbox.state();
     let line = line_of(RUST_FOO, "pub fn new");
-    let used = symbols::usages(&state, "new", Some("app/src/foo.rs"), Some("method"), Some(line)).unwrap();
+    let used = symbols::usages(
+        &state,
+        "new",
+        Some("app/src/foo.rs"),
+        Some("method"),
+        Some(line),
+    )
+    .unwrap();
     let lines: Vec<(String, u32)> = used
         .definite
         .iter()
@@ -14917,8 +14932,14 @@ fn rust_usages_of_a_method_are_the_calls_on_its_type() {
     assert_eq!(
         lines,
         vec![
-            ("app/src/main.rs".to_string(), line_of(RUST_MAIN, "Greeter::new(\"Ann\")")),
-            ("app/src/main.rs".to_string(), line_of(RUST_MAIN, "shout(&Greeter")),
+            (
+                "app/src/main.rs".to_string(),
+                line_of(RUST_MAIN, "Greeter::new(\"Ann\")")
+            ),
+            (
+                "app/src/main.rs".to_string(),
+                line_of(RUST_MAIN, "shout(&Greeter")
+            ),
         ]
     );
     // `Vec::new()` cannot be told apart without the standard library's
@@ -14942,4 +14963,430 @@ fn rust_symbol_search_names_methods_by_their_type() {
         .find(|one| one.name == "helper")
         .expect("helper");
     assert_eq!(helper.kind, "function");
+}
+
+// --- Go -------------------------------------------------------------------------------
+
+const GO_MAIN: &str = r#"package main
+
+import (
+	"fmt"
+
+	"example.com/app/models"
+	"github.com/Acme/web"
+)
+
+const Limit = 3
+
+// Index shows the list.
+func Index(r *web.Request) *web.Response {
+	user := models.Current()
+	rows, err := r.Query().Get()
+	if err != nil {
+		return web.Fail(err)
+	}
+	form, _ := r.Validate[models.User]()
+	fmt.Println(user.ID, user.Email, form.Location(), len(rows))
+	for i, row := range rows {
+		_ = row.Name
+		_ = i
+	}
+	u := models.User{Email: "a"}
+	return web.Fail(u.Check())
+}
+"#;
+
+const GO_MODELS: &str = r#"package models
+
+// Base is what every model has.
+type Base struct {
+	ID int64
+}
+
+// User is a person who signs in.
+type User struct {
+	Base
+	Email string // where mail goes
+}
+
+// Location is where the user is.
+func (u *User) Location() string { return "" }
+
+func (u User) Check() error { return nil }
+
+// Current is the user signed in.
+func Current() *User { return &User{} }
+"#;
+
+const GO_WEB: &str = r#"package web
+
+// Request is an HTTP request.
+type Request struct{}
+
+type Response struct{}
+
+type Row struct {
+	Name string
+}
+
+type Builder[T any] struct{}
+
+// Query starts a query.
+func (r *Request) Query() *Builder[Row] { return nil }
+
+// Get runs it.
+func (b *Builder[T]) Get() ([]T, error) { return nil, nil }
+
+// Validate binds the body into a new T.
+func (r *Request) Validate[T any]() (T, error) {
+	var zero T
+	return zero, nil
+}
+
+// Fail turns err into a response.
+func Fail(err error) *Response { return nil }
+"#;
+
+struct GoWorld {
+    sandbox: Sandbox,
+    home: PathBuf,
+}
+
+impl Drop for GoWorld {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+fn go_world(tag: &str) -> GoWorld {
+    let sandbox = Sandbox::new(tag);
+    let home = std::env::temp_dir().join(format!(
+        "gitnoob-go-home-{tag}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let put_home = |path: &str, content: &str| {
+        let full = home.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, content).unwrap();
+    };
+    // The module cache spells a capital `!a`.
+    put_home(
+        "mod/github.com/!acme/web@v1.2.0/go.mod",
+        "module github.com/Acme/web\n",
+    );
+    put_home("mod/github.com/!acme/web@v1.2.0/web.go", GO_WEB);
+    put_home("mod/github.com/!acme/web@v1.1.0/web.go", "package web\n");
+    put_home(
+        "goroot/src/fmt/print.go",
+        "// Package fmt formats.\npackage fmt\n\n// Println prints a line.\nfunc Println(a ...any) (n int, err error) { return }\n",
+    );
+    put_home(
+        "goroot/src/builtin/builtin.go",
+        "package builtin\n\n// The len built-in function returns the length of v.\nfunc len(v Type) int\n\ntype error interface {\n\tError() string\n}\n",
+    );
+    put(
+        &sandbox,
+        "go.mod",
+        "module example.com/app\n\ngo 1.27\n\nrequire (\n\tgithub.com/Acme/web v1.2.0\n)\n",
+    );
+    put(&sandbox, "main.go", GO_MAIN);
+    put(&sandbox, "models/user.go", GO_MODELS);
+    sandbox.git(&["add", "--all"]);
+    sandbox.git(&["commit", "-q", "-m", "Go module"]);
+    gitnoob_lib::gomod::set_homes(
+        &sandbox.root,
+        gitnoob_lib::gomod::Homes {
+            modcache: Some(home.join("mod")),
+            goroot: Some(home.join("goroot")),
+        },
+    );
+    GoWorld { sandbox, home }
+}
+
+fn go_jump(
+    world: &GoWorld,
+    path: &str,
+    text: &str,
+    needle: &str,
+    skip: usize,
+) -> Vec<(String, u32)> {
+    let at = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle} not in the text"))
+        + skip;
+    let answer = gitnoob_lib::gonav::definition(&world.sandbox.root, path, at as u32, Some(text))
+        .unwrap_or_else(|| panic!("no answer for {needle}"));
+    answer
+        .targets
+        .into_iter()
+        .map(|target| (target.path, target.line))
+        .collect()
+}
+
+#[test]
+fn go_click_follows_packages_types_and_the_module_cache() {
+    let world = go_world("go-click");
+    let main = "main.go";
+    let web = "~go/github.com/Acme/web@v1.2.0/web.go";
+    let models = "models/user.go";
+
+    // A package's function, a method by the receiver's declared type, a
+    // promoted field through an embedded struct, a field with a comment.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "Current()", 1),
+        vec![(models.into(), line_of(GO_MODELS, "func Current"))]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "user.ID", 6),
+        vec![(models.into(), line_of(GO_MODELS, "ID int64"))]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "user.Email", 6),
+        vec![(models.into(), line_of(GO_MODELS, "Email string"))]
+    );
+    // The module cache, at the version go.mod requires, capitals escaped.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "web.Request", 5),
+        vec![(web.into(), line_of(GO_WEB, "type Request"))]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "web.Fail(err)", 5),
+        vec![(web.into(), line_of(GO_WEB, "func Fail"))]
+    );
+    // A chain through a generic type: `Query()` gives `*Builder[Row]`, `Get` gives `[]Row`.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "Get()", 1),
+        vec![(web.into(), line_of(GO_WEB, "func (b *Builder[T]) Get"))]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "row.Name", 5),
+        vec![(web.into(), line_of(GO_WEB, "Name string"))]
+    );
+    // A method with type parameters of its own (Go 1.27), with its type argument put in.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "Validate[", 1),
+        vec![(web.into(), line_of(GO_WEB, "func (r *Request) Validate"))]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "form.Location", 6),
+        vec![(models.into(), line_of(GO_MODELS, "func (u *User) Location"))]
+    );
+    // A struct literal's key is the field.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "Email: \"a\"", 1),
+        vec![(models.into(), line_of(GO_MODELS, "Email string"))]
+    );
+    // The standard library and the universe, from GOROOT.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "Println", 1),
+        vec![("~go/std/fmt/print.go".into(), 5)]
+    );
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "len(rows)", 1),
+        vec![("~go/std/builtin/builtin.go".into(), 4)]
+    );
+    // An import path goes to its package.
+    assert_eq!(
+        go_jump(&world, main, GO_MAIN, "\"github.com/Acme/web\"", 3),
+        vec![(web.into(), line_of(GO_WEB, "package web"))]
+    );
+    // A declaration's own name is left to the index (its usages).
+    let own = GO_MAIN.find("Index(").unwrap() as u32 + 1;
+    assert!(
+        gitnoob_lib::gonav::definition(&world.sandbox.root, main, own, Some(GO_MAIN)).is_none()
+    );
+
+    // The window reads those files read-only, and nothing beside them.
+    let read = edit::read_file_at(&world.sandbox.root, web).unwrap();
+    assert!(read.text.contains("type Request"));
+    assert_eq!(read.readonly.as_deref(), Some("dependency"));
+    assert!(files::resolve(
+        &world.sandbox.root,
+        "~go/github.com/Acme/web@v1.2.0/../web@v1.1.0/web.go",
+        true
+    )
+    .is_err());
+    assert!(files::resolve(
+        &world.sandbox.root,
+        "~go/github.com/nobody/x@v1.0.0/x.go",
+        true
+    )
+    .is_err());
+    assert!(edit::write_file(&world.sandbox.state(), web, "x", None, None).is_err());
+    let listed = files::dependency_files(&world.sandbox.root).unwrap();
+    assert!(listed.iter().any(|path| path == web), "{listed:?}");
+}
+
+#[test]
+fn go_hover_shows_signatures_docs_and_the_types_of_variables() {
+    let world = go_world("go-hover");
+    let main = "main.go";
+    let hover = |needle: &str, skip: usize| {
+        let at = GO_MAIN.find(needle).unwrap() + skip;
+        gitnoob_lib::gonav::quick_info(&world.sandbox.root, main, at as u32, Some(GO_MAIN))
+            .unwrap_or_else(|| panic!("no hover for {needle}"))
+    };
+    let fail = hover("web.Fail(err)", 5);
+    assert_eq!(fail.signature, "func Fail(err error) *Response");
+    assert_eq!(fail.doc, "Fail turns err into a response.");
+    assert_eq!(fail.container, "github.com/Acme/web");
+    let location = hover("form.Location", 6);
+    assert_eq!(location.signature, "func (u *User) Location() string");
+    assert_eq!(location.container, "models.User");
+    // Variables: the type worked out from what they are given.
+    assert_eq!(hover("user := ", 1).signature, "var user *models.User");
+    assert_eq!(hover("rows, err", 1).signature, "var rows []web.Row");
+    assert_eq!(hover("form, _", 1).signature, "var form models.User");
+    assert_eq!(hover("row.Name", 1).signature, "var row web.Row");
+    assert_eq!(hover("r *web", 0).signature, "r *web.Request");
+    assert_eq!(hover("Limit = 3", 1).signature, "const Limit = 3");
+    // A field's trailing comment is its doc.
+    let email = hover("user.Email", 6);
+    assert_eq!(email.doc, "where mail goes");
+    assert_eq!(email.container, "models.User");
+}
+
+#[test]
+fn go_completion_offers_fields_methods_and_package_names() {
+    let world = go_world("go-complete");
+    let main = "main.go";
+    let typed = GO_MAIN.replace("user.ID, ", "user.Lo, ");
+    let at = typed.find("user.Lo").unwrap() + "user.Lo".len();
+    let (receiver, _, _, items) =
+        gitnoob_lib::gonav::members(&world.sandbox.root, main, at as u32, &typed).unwrap();
+    assert_eq!(receiver, "*models.User");
+    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+    assert!(
+        names.contains(&"Location") && names.contains(&"Email") && names.contains(&"ID"),
+        "{names:?}"
+    );
+    // `ID` comes through the embedded `Base`.
+    assert!(items.iter().any(|item| item.name == "ID" && item.inherited));
+    // After `web.` the package's exported names.
+    let typed = GO_MAIN.replace("web.Fail(err)", "web.Fa(err)");
+    let at = typed.find("web.Fa").unwrap() + "web.Fa".len();
+    let (_, _, _, items) =
+        gitnoob_lib::gonav::members(&world.sandbox.root, main, at as u32, &typed).unwrap();
+    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+    assert!(
+        names.contains(&"Fail") && names.contains(&"Request"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"zero"));
+    // The names in scope: locals, the package's own, the imports.
+    let at = GO_MAIN.find("_ = i").unwrap();
+    let names: Vec<String> =
+        gitnoob_lib::gonav::names(&world.sandbox.root, main, at as u32, GO_MAIN)
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+    for wanted in [
+        "row", "user", "rows", "r", "Limit", "Index", "models", "web", "fmt",
+    ] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "{wanted} not in {names:?}"
+        );
+    }
+}
+
+#[test]
+fn hover_on_a_variable_says_its_type_in_php_scripts_and_rust() {
+    let sandbox = Sandbox::new("variable-hover");
+    let php = r#"<?php
+namespace App\Billing;
+
+use App\Models\User;
+
+class Checkout
+{
+    public function run(User $user, $plain): void
+    {
+        /** @var User $other */
+        $other = $this->find();
+        $fresh = new User();
+        $count = 3;
+        $user->save($other, $fresh, $count, $plain);
+    }
+}
+"#;
+    let ts = "import { Cart } from './cart'\n\nexport function total(cart: Cart, plain) {\n  const copy = new Cart()\n  let n = 3\n  return copy.sum(cart, n, plain)\n}\n";
+    put(
+        &sandbox,
+        "app/Models/User.php",
+        "<?php\nnamespace App\\Models;\n\nclass User\n{\n    public function save(): void {}\n}\n",
+    );
+    put(&sandbox, "app/Billing/Checkout.php", php);
+    put(
+        &sandbox,
+        "src/cart.ts",
+        "export class Cart {\n  sum(): number { return 0 }\n}\n",
+    );
+    put(&sandbox, "src/total.ts", ts);
+    sandbox.git(&["add", "--all"]);
+    sandbox.git(&["commit", "-q", "-m", "Locals"]);
+    let state = sandbox.state();
+    let hover = |path: &str, text: &str, needle: &str, skip: usize| {
+        let offset = text[..text.find(needle).unwrap() + skip]
+            .encode_utf16()
+            .count() as u32;
+        symbols::quick_info(&state, path, offset, None)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no hover for {needle}"))
+    };
+    let php_path = "app/Billing/Checkout.php";
+    // A typed parameter as written; a variable by the class it holds.
+    let user = hover(php_path, php, "$user->save", 2);
+    assert_eq!(
+        (user.kind, user.signature.as_str()),
+        ("parameter", "User $user")
+    );
+    let fresh = hover(php_path, php, "$fresh, $count", 2);
+    assert_eq!(
+        (
+            fresh.kind,
+            fresh.signature.as_str(),
+            fresh.container.as_str()
+        ),
+        ("variable", "User $fresh", "App\\Models")
+    );
+    assert_eq!(fresh.line, line_of(php, "$fresh = new"));
+    assert_eq!(
+        hover(php_path, php, "$other = ", 2).signature,
+        "User $other"
+    );
+    // Nothing known: the line that brings it in.
+    assert_eq!(
+        hover(php_path, php, "$count, $plain", 2).signature,
+        "$count = 3;"
+    );
+
+    assert_eq!(
+        hover("src/total.ts", ts, "copy.sum", 1).signature,
+        "const copy: Cart"
+    );
+    assert_eq!(
+        hover("src/total.ts", ts, "cart, n", 1).signature,
+        "cart: Cart"
+    );
+    assert_eq!(
+        hover("src/total.ts", ts, "n, plain", 0).signature,
+        "let n = 3"
+    );
+
+    // Rust: on the `let` itself, as on its uses.
+    let rust =
+        "struct Money(i64);\n\nfn main() {\n    let total = Money(3);\n    let again = total;\n}\n";
+    put(&sandbox, "src/main.rs", rust);
+    let at = rust.find("total = ").unwrap() as u32 + 1;
+    let info = gitnoob_lib::rustnav::quick_info(&sandbox.root, "src/main.rs", at, Some(rust))
+        .expect("hover on a let");
+    assert_eq!(info.kind, "variable");
+    assert!(
+        info.signature.starts_with("let total"),
+        "{}",
+        info.signature
+    );
 }

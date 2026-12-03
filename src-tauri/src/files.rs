@@ -66,6 +66,11 @@ pub fn resolve(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf,
     if let Some(found) = crate::cargo::resolve_virtual(root, relative) {
         return found;
     }
+    // `~go/github.com/a/b@v1.2.3/x.go`, `~go/std/net/http/server.go`: a Go
+    // package's source outside the work tree (gomod.rs).
+    if let Some(found) = crate::gomod::resolve_virtual(root, relative) {
+        return found;
+    }
     let given = Path::new(relative);
     if given.is_absolute()
         || given
@@ -737,6 +742,9 @@ fn walk_dependencies(key: &Path) -> Walked {
     // The Rust crates the project depends on, as `~cargo/<crate>/…` (cargo.rs).
     let room = MAX_DEPENDENCY_FILES.saturating_sub(paths.len());
     paths.extend(crate::cargo::dependency_sources(key, room));
+    // And the Go modules, as `~go/<module>@<version>/…` (gomod.rs).
+    let room = MAX_DEPENDENCY_FILES.saturating_sub(paths.len());
+    paths.extend(crate::gomod::dependency_sources(key, room));
     paths.sort();
     Walked {
         paths: Arc::new(paths),
@@ -865,7 +873,9 @@ fn walk_ignored(key: &Path) -> Walked {
 /// root, or is one of them.
 pub fn in_dependency(relative: &str) -> bool {
     let first = relative.trim_matches('/').split('/').next().unwrap_or("");
-    DEPENDENCY_DIRS.contains(&first) || first == crate::cargo::VIRTUAL
+    DEPENDENCY_DIRS.contains(&first)
+        || first == crate::cargo::VIRTUAL
+        || first == crate::gomod::VIRTUAL
 }
 
 /// Whether git ignores what is in a folder: the folder itself (`/vendor/`),

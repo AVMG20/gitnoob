@@ -283,6 +283,7 @@ export function showFrameworkLinks(links: FrameworkLinks, at: { x: number; y: nu
 }
 
 const RUST = /\.rs$/i
+const GO = /\.go$/i
 
 /** What `rust_definition` answers: where to go, and what to say. */
 export interface RustAnswer {
@@ -331,12 +332,15 @@ export async function jumpFrom(
     return
   }
   // Rust through its module tree, `use` lines, declared types and the crates
-  // cargo fetched (rustnav.rs). Nothing back leaves it to the index.
+  // cargo fetched (rustnav.rs); Go through its scopes, imports, declared
+  // types and the module cache (gonav.rs). Nothing back leaves it to the index.
   const [symbol, rust] = await Promise.all([
     invoke<SymbolAt | null>('symbol_at', { path, offset, text }).catch(() => null),
     RUST.test(path)
       ? invoke<RustAnswer | null>('rust_definition', { path, offset, text }).catch(() => null)
-      : Promise.resolve(null)
+      : GO.test(path)
+        ? invoke<RustAnswer | null>('go_definition', { path, offset, text }).catch(() => null)
+        : Promise.resolve(null)
   ])
   if (!wanted()) return
   if (rust) {

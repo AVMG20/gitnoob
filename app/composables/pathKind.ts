@@ -11,9 +11,10 @@ export type PathKind = 'project' | 'test' | 'vendor'
 
 /**
  * A path inside `vendor/` or `node_modules/` at the root of the work tree, or
- * a Rust crate's source outside it (`~cargo/serde-1.0.219/…`, cargo.rs).
+ * a Rust crate's source outside it (`~cargo/serde-1.0.219/…`, cargo.rs), or
+ * a Go module's (`~go/github.com/a/b@v1.2.3/…`, `~go/std/…`, gomod.rs).
  */
-export const DEPENDENCY = /^(vendor|node_modules|~cargo)\//
+export const DEPENDENCY = /^(vendor|node_modules|~cargo|~go)\//
 
 const TEST_DIRS = new Set(['tests', 'test', '__tests__', 'spec', 'e2e'])
 

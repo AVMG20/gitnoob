@@ -587,6 +587,9 @@ fn symbols_in(path: &str, text: &str) -> Parsed {
         // the symbol search can show `Database::from_env`.
         let owner = if definition && lang == Lang::Rust && kind == "method" {
             crate::rustnav::impl_owner(node, &source).map(String::into_boxed_str)
+        } else if definition && lang == Lang::Go && kind == "method" {
+            // And a Go method under its receiver's type: `Server.Handle`.
+            crate::gonav::receiver_owner(node, &source).map(String::into_boxed_str)
         } else {
             None
         };
@@ -1927,7 +1930,11 @@ const DOC_LINES: usize = 40;
 /// that line to the one its body opens on, or the one that ends it.
 fn signature_at(lines: &[&str], line: usize) -> String {
     let mut out: Vec<&str> = Vec::new();
-    for text in lines.iter().skip(line.saturating_sub(1)).take(SIGNATURE_LINES) {
+    for text in lines
+        .iter()
+        .skip(line.saturating_sub(1))
+        .take(SIGNATURE_LINES)
+    {
         let trimmed = text.trim_end();
         if let Some(open) = trimmed.find('{') {
             let head = trimmed[..open].trim_end();
@@ -1970,7 +1977,8 @@ fn doc_at(lines: &[&str], line: usize, signature_lines: usize) -> String {
     let mut kept: Vec<String> = Vec::new();
     if above > 0 && lines[above - 1].trim_end().ends_with("*/") {
         let mut start = above - 1;
-        while start > 0 && !lines[start].trim_start().starts_with("/*") && above - start < DOC_LINES {
+        while start > 0 && !lines[start].trim_start().starts_with("/*") && above - start < DOC_LINES
+        {
             start -= 1;
         }
         if !lines[start].trim_start().starts_with("/**") {
@@ -1981,7 +1989,10 @@ fn doc_at(lines: &[&str], line: usize, signature_lines: usize) -> String {
             let text = text.strip_prefix("/**").unwrap_or(text);
             let text = text.strip_suffix("*/").unwrap_or(text).trim_end();
             let text = text.trim_start();
-            let text = text.strip_prefix('*').map(|rest| rest.strip_prefix(' ').unwrap_or(rest)).unwrap_or(text);
+            let text = text
+                .strip_prefix('*')
+                .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
+                .unwrap_or(text);
             kept.push(text.to_string());
         }
     } else {
@@ -2002,14 +2013,21 @@ fn doc_at(lines: &[&str], line: usize, signature_lines: usize) -> String {
                 .trim_start_matches("//!")
                 .trim_start_matches("//")
                 .trim_start_matches('#');
-            kept.push(text.strip_prefix(' ').unwrap_or(text).trim_end().to_string());
+            kept.push(
+                text.strip_prefix(' ')
+                    .unwrap_or(text)
+                    .trim_end()
+                    .to_string(),
+            );
         }
         if kept.is_empty() {
             // A Python docstring: the first thing in the body.
             let body = at + signature_lines;
             if let Some(first) = lines.get(body).map(|text| text.trim_start()) {
                 for quote in ["\"\"\"", "'''"] {
-                    let Some(rest) = first.strip_prefix(quote) else { continue };
+                    let Some(rest) = first.strip_prefix(quote) else {
+                        continue;
+                    };
                     if let Some(end) = rest.find(quote) {
                         kept.push(rest[..end].trim().to_string());
                         break;
@@ -2064,6 +2082,46 @@ pub fn quick_info(
             }));
         }
     }
+    // Go through its scopes, imports and declared types, into the module
+    // cache and the standard library too; a variable's type as well.
+    if lang_of(path) == Some(Lang::Go) {
+        let root = state.path()?;
+        let current = current_text(&root, path, text)?;
+        if let Some(info) = crate::gonav::quick_info(&root, path, offset, Some(&current)) {
+            return Ok(Some(QuickInfo {
+                name: info.name,
+                kind: info.kind,
+                path: info.path,
+                line: info.line,
+                signature: info.signature,
+                doc: info.doc,
+                count: info.count,
+                container: info.container,
+            }));
+        }
+    }
+    // A local variable or parameter in PHP or a script: its type as far as
+    // the code declares it, the way PhpStorm's hover shows it.
+    if matches!(
+        lang_of(path),
+        Some(Lang::Php | Lang::Js | Lang::Ts | Lang::Tsx)
+    ) {
+        let root = state.path()?;
+        let current = current_text(&root, path, text)?;
+        let byte = crate::deps::byte_at_utf16(&current, offset);
+        let local = if lang_of(path) == Some(Lang::Php) {
+            crate::deps::php_variable_at(&root, path, &current, byte)
+        } else {
+            crate::complete::script_variable_at(&root, path, &current, byte)
+        };
+        if let Some(local) = local {
+            return Ok(Some(local_info(
+                path,
+                local,
+                lang_of(path) == Some(Lang::Php),
+            )));
+        }
+    }
     let Some(at) = symbol_at(state, path, offset, text)? else {
         return Ok(None);
     };
@@ -2098,6 +2156,68 @@ pub fn quick_info(
         count,
         container: String::new(),
     }))
+}
+
+/// The hover for a local variable: `User $user` in PHP, `const user: User`
+/// in a script, with the class's namespace above it; the line that declares
+/// it when its class is not known.
+fn local_info(path: &str, local: crate::deps::LocalInfo, php: bool) -> QuickInfo {
+    let short = |class: &str| {
+        class
+            .trim_start_matches('\\')
+            .rsplit('\\')
+            .next()
+            .unwrap_or(class)
+            .to_string()
+    };
+    let (signature, container) = match (&local.class, local.parameter) {
+        // A parameter reads best as written, when it says its type.
+        (_, true)
+            if !local.declaration.is_empty()
+                && (local.class.is_none()
+                    || local
+                        .declaration
+                        .contains(&short(local.class.as_deref().unwrap_or("")))) =>
+        {
+            (local.declaration.clone(), String::new())
+        }
+        (Some(class), _) if php => {
+            let namespace = class
+                .trim_start_matches('\\')
+                .rsplit_once('\\')
+                .map(|(ns, _)| ns.to_string())
+                .unwrap_or_default();
+            (format!("{} {}", short(class), local.name), namespace)
+        }
+        (Some(class), parameter) => {
+            let word = if parameter {
+                ""
+            } else if local.declaration.starts_with("let ") {
+                "let "
+            } else if local.declaration.starts_with("var ") {
+                "var "
+            } else {
+                "const "
+            };
+            (format!("{word}{}: {class}", local.name), String::new())
+        }
+        (None, _) if !local.declaration.is_empty() => (local.declaration.clone(), String::new()),
+        (None, _) => (local.name.clone(), String::new()),
+    };
+    QuickInfo {
+        name: local.name,
+        kind: if local.parameter {
+            "parameter"
+        } else {
+            "variable"
+        },
+        path: path.to_string(),
+        line: local.line,
+        signature,
+        doc: String::new(),
+        count: 1,
+        container,
+    }
 }
 
 /// A definition the search window's Symbols mode found.
@@ -2152,9 +2272,11 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
     // letters worked out, only for the few that are kept. A one-letter query
     // matches most of an index of hundreds of thousands of names.
     let mut scored: Vec<(u32, &String, &Symbol, Option<Vec<u32>>)> = Vec::new();
-    // A Rust method reads `Database::from_env`, and matches that way too.
-    let shown = |symbol: &Symbol| -> String {
+    // A Rust method reads `Database::from_env`, a Go one `Server.Handle`,
+    // and matches that way too.
+    let shown = |symbol: &Symbol, family: Family| -> String {
         match (&symbol.via, symbol.kind) {
+            (Some(owner), "method") if family == Family::Go => format!("{owner}.{}", symbol.name),
             (Some(owner), "method") => format!("{owner}::{}", symbol.name),
             _ => symbol.name.clone(),
         }
@@ -2164,8 +2286,8 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
             if !symbol.definition || !FINDABLE.contains(&symbol.kind) {
                 continue;
             }
-            let label = if held.family == Family::Rust {
-                shown(symbol)
+            let label = if matches!(held.family, Family::Rust | Family::Go) {
+                shown(symbol, held.family)
             } else {
                 symbol.name.clone()
             };
@@ -2217,7 +2339,9 @@ pub fn find_symbols_at(root: &Path, query: &str, limit: usize) -> Result<Vec<Fou
         .into_iter()
         .map(|(_, path, symbol, shaped)| {
             let label = if lang_of(path) == Some(Lang::Rust) {
-                shown(symbol)
+                shown(symbol, Family::Rust)
+            } else if lang_of(path) == Some(Lang::Go) {
+                shown(symbol, Family::Go)
             } else {
                 symbol.name.clone()
             };
@@ -2722,10 +2846,10 @@ pub fn usages_in(
         judged
             .found
             .sort_by(|a, b| (a.0, a.1.line, a.1.column).cmp(&(b.0, b.1.line, b.1.column)));
-        // Rust: each call asked where it goes (rustnav.rs), so `new()` on
+        // Rust and Go: each call asked where it goes (rustnav.rs, gonav.rs), so `new()` on
         // another type is not a usage, and one whose receiver cannot be
         // worked out is only possible. Only for a list a person will read.
-        if family == Family::Rust
+        if matches!(family, Family::Rust | Family::Go)
             && matches!(def.kind, "method" | "function")
             && judged.found.len() <= RUST_CHECKED_USAGES
         {
@@ -2735,7 +2859,12 @@ pub fn usages_in(
                 .into_iter()
                 .filter_map(|(path, symbol, _)| {
                     let text = (path == from).then_some(current);
-                    match crate::rustnav::definition(&root, path, symbol.from + 1, text) {
+                    let answer = if family == Family::Go {
+                        crate::gonav::definition(&root, path, symbol.from + 1, text)
+                    } else {
+                        crate::rustnav::definition(&root, path, symbol.from + 1, text)
+                    };
+                    match answer {
                         Some(answer) if !answer.targets.is_empty() => answer
                             .targets
                             .iter()
@@ -2744,7 +2873,9 @@ pub fn usages_in(
                         // A bare `foo()` nothing could follow stays a usage
                         // by name, as before; `x.foo()` and `T::foo()` become
                         // possible.
-                        _ if symbol.shape == Shape::Plain => Some((path, symbol, Verdict::Definite)),
+                        _ if symbol.shape == Shape::Plain => {
+                            Some((path, symbol, Verdict::Definite))
+                        }
                         _ => Some((path, symbol, Verdict::Possible)),
                     }
                 })

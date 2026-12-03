@@ -84,7 +84,7 @@ export const READONLY_REASONS: Record<string, string> = {
  * tab strip uses, where nothing has been read yet.
  */
 export function isDependencyPath(path: string): boolean {
-  return /(^|\/)(vendor|node_modules)\//.test(path) || path.startsWith('~cargo/')
+  return /(^|\/)(vendor|node_modules)\//.test(path) || path.startsWith('~cargo/') || path.startsWith('~go/')
 }
 
 export function headerState(file: HeaderFile, status: HeaderStatus, tab: HeaderTab): HeaderState {
@@ -111,16 +111,22 @@ export function headerState(file: HeaderFile, status: HeaderStatus, tab: HeaderT
     return { kind: 'missing', badges: [], counts: false, modes: false, actions: [], commit: null }
   }
 
-  // In vendor/ or node_modules/, or a Rust crate's source from cargo's
-  // registry: read, never edited, and nothing for git.
+  // In vendor/ or node_modules/, a Rust crate's source from cargo's
+  // registry, or a Go module's from the module cache or GOROOT: read, never
+  // edited, and nothing for git.
   if (readonly === 'dependency' && !staged && !unstaged) {
     const crate = file.path.startsWith('~cargo/')
+    const goModule = file.path.startsWith('~go/')
     return {
       kind: 'ignored',
       badges: [
         crate
           ? { text: 'crate', tone: 'dependency', title: 'A Rust crate’s source, where cargo put it: read-only.' }
-          : { text: 'vendor', tone: 'dependency', title: READONLY_REASONS.dependency }
+          : goModule
+            ? file.path.startsWith('~go/std/')
+              ? { text: 'std', tone: 'dependency', title: 'Go’s standard library, from GOROOT: read-only.' }
+              : { text: 'module', tone: 'dependency', title: 'A Go module’s source, from the module cache: read-only.' }
+            : { text: 'vendor', tone: 'dependency', title: READONLY_REASONS.dependency }
       ],
       counts: false,
       modes: false,

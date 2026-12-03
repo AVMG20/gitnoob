@@ -15,6 +15,8 @@ pub mod files;
 pub mod forge;
 pub mod frameworks;
 pub mod git_cmd;
+pub mod gomod;
+pub mod gonav;
 pub mod graph;
 pub mod guard;
 pub mod home;
@@ -466,6 +468,20 @@ async fn rust_definition(
 ) -> Result<Option<rustnav::Answer>, String> {
     let root = state.path()?;
     blocking(move || Ok(rustnav::definition(&root, &path, offset, text.as_deref()))).await
+}
+
+/// Where ⌘-click on a Go name goes: worked out from the scopes, the imports,
+/// the types the code declares and the module cache (gonav.rs). `None`
+/// leaves it to the index.
+#[tauri::command]
+async fn go_definition(
+    path: String,
+    offset: u32,
+    text: Option<String>,
+    state: Aimed,
+) -> Result<Option<rustnav::Answer>, String> {
+    let root = state.path()?;
+    blocking(move || Ok(gonav::definition(&root, &path, offset, text.as_deref()))).await
 }
 
 /// The framework the open repository uses, for the chip in the title bar;
@@ -1671,6 +1687,8 @@ fn project_close(path: String, state: State<'_, AppState>) -> Result<config::Con
     symbols::forget(std::path::Path::new(&path));
     cargo::forget(std::path::Path::new(&path));
     rustnav::forget(std::path::Path::new(&path));
+    gomod::forget(std::path::Path::new(&path));
+    gonav::forget(std::path::Path::new(&path));
     Ok(state.config())
 }
 
@@ -2629,6 +2647,7 @@ pub fn run() {
             search_file,
             dependency_definition,
             rust_definition,
+            go_definition,
             framework_info,
             framework_links,
             framework_complete,

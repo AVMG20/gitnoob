@@ -85,6 +85,9 @@ pub fn complete_members(root: &Path, path: &str, offset: u32, text: &str) -> Mem
     if symbols::lang_of(path) == Some(symbols::Lang::Rust) {
         return rust_members(root, path, offset, text);
     }
+    if symbols::lang_of(path) == Some(symbols::Lang::Go) {
+        return go_members(root, path, offset, text);
+    }
     let byte = deps::byte_at_utf16(text, offset);
     let php = symbols::lang_of(path) == Some(symbols::Lang::Php);
     let script = symbols::lang_of(path).is_some_and(|_| !php);
@@ -201,6 +204,44 @@ fn rust_members(root: &Path, path: &str, offset: u32, text: &str) -> MemberList 
     }
 }
 
+/// Go: a package's exported names after `pkg.`, a value's fields and methods
+/// after `x.` (gonav.rs).
+fn go_members(root: &Path, path: &str, offset: u32, text: &str) -> MemberList {
+    let Some((receiver, access, from, items)) = crate::gonav::members(root, path, offset, text)
+    else {
+        let byte = deps::byte_at_utf16(text, offset);
+        let mut start = byte;
+        while let Some(c) = text[..start].chars().next_back() {
+            if !(c.is_alphanumeric() || c == '_') {
+                break;
+            }
+            start -= c.len_utf8();
+        }
+        return MemberList {
+            from: utf16_at(text, start),
+            ..MemberList::default()
+        };
+    };
+    MemberList {
+        receiver: Some(receiver),
+        access: Some(access),
+        from,
+        items: items
+            .into_iter()
+            .map(|item| MemberItem {
+                name: item.name,
+                kind: item.kind,
+                is_static: item.is_static,
+                visibility: item.visibility,
+                signature: item.signature,
+                summary: item.summary,
+                class: item.class,
+                inherited: item.inherited,
+            })
+            .collect(),
+    }
+}
+
 // --- project names -----------------------------------------------------------------
 
 /// Project names for the word being typed: see [`symbols::complete_symbols`].
@@ -230,14 +271,20 @@ pub fn complete_symbols_at(
     let Some((offset, text)) = at else {
         return project;
     };
-    if symbols::lang_of(path) != Some(symbols::Lang::Rust) {
+    let lang = symbols::lang_of(path);
+    if lang != Some(symbols::Lang::Rust) && lang != Some(symbols::Lang::Go) {
         return project;
     }
     let lower = prefix.trim().to_lowercase();
     if lower.is_empty() {
         return project;
     }
-    let mut out: Vec<symbols::Completion> = crate::rustnav::names(root, path, offset, text)
+    let names = if lang == Some(symbols::Lang::Go) {
+        crate::gonav::names(root, path, offset, text)
+    } else {
+        crate::rustnav::names(root, path, offset, text)
+    };
+    let mut out: Vec<symbols::Completion> = names
         .into_iter()
         .filter(|item| {
             let name = item.name.to_lowercase();
@@ -255,6 +302,12 @@ pub fn complete_symbols_at(
         .collect();
     // Names that start with what was typed before those that only hold it.
     out.sort_by_key(|item| !item.name.to_lowercase().starts_with(&lower));
+    // Go names another package by `pkg.Name`, never bare: the index's names
+    // from other folders would not compile where they land.
+    if lang == Some(symbols::Lang::Go) {
+        out.truncate(limit.clamp(1, 200));
+        return out;
+    }
     let seen: HashSet<String> = out.iter().map(|item| item.name.clone()).collect();
     out.extend(
         project
@@ -1124,6 +1177,158 @@ pub fn script_member_definition(
         stack.extend(named_children(at));
     }
     None
+}
+
+// --- a variable, for the hover ---------------------------------------------------------
+
+/// A script's local variable or parameter at `byte`: its class as far as the
+/// code declares it (a type annotation, `new Foo()`, a typed call chain), and
+/// the line that declares it. `None` for anything that is not a local.
+pub fn script_variable_at(
+    root: &Path,
+    path: &str,
+    text: &str,
+    byte: usize,
+) -> Option<deps::LocalInfo> {
+    let (source, tree) = script_tree(path, text)?;
+    let mut node = None;
+    for at in [byte, byte.saturating_sub(1)] {
+        let found = tree.root_node().named_descendant_for_byte_range(at, at)?;
+        if matches!(found.kind(), "identifier" | "shorthand_property_identifier") {
+            node = Some(found);
+            break;
+        }
+    }
+    let node = node?;
+    let name = text_of(node, &source).to_string();
+    // A call's callee is a function, which the index answers for.
+    if node.parent().is_some_and(|p| {
+        p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
+    }) {
+        return None;
+    }
+    // Where it is declared: a parameter or a `const`/`let`/`var` in the
+    // scopes around it, the nearest first.
+    let mut declared: Option<(Node, bool)> = None;
+    let mut at = Some(node);
+    'scopes: while let Some(scope) = at {
+        if let Some(parameters) = scope.child_by_field_name("parameters") {
+            for parameter in named_children(parameters) {
+                let pattern = parameter
+                    .child_by_field_name("pattern")
+                    .unwrap_or(parameter);
+                if text_of(pattern, &source) == name {
+                    declared = Some((parameter, true));
+                    break 'scopes;
+                }
+            }
+        }
+        if scope.kind() == "arrow_function" {
+            if let Some(parameter) = scope.child_by_field_name("parameter") {
+                if text_of(parameter, &source) == name {
+                    declared = Some((parameter, true));
+                    break;
+                }
+            }
+        }
+        if matches!(
+            scope.kind(),
+            "statement_block" | "program" | "for_statement" | "for_in_statement"
+        ) {
+            for statement in named_children(scope) {
+                if statement.start_byte() > node.start_byte() {
+                    break;
+                }
+                let declarations = if matches!(
+                    statement.kind(),
+                    "lexical_declaration" | "variable_declaration"
+                ) {
+                    vec![statement]
+                } else if statement.kind() == "export_statement" {
+                    named_children(statement)
+                        .into_iter()
+                        .filter(|n| {
+                            matches!(n.kind(), "lexical_declaration" | "variable_declaration")
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                for declaration in declarations {
+                    for declarator in named_children(declaration) {
+                        let mine = declarator.kind() == "variable_declarator"
+                            && declarator
+                                .child_by_field_name("name")
+                                .is_some_and(|n| text_of(n, &source) == name);
+                        if mine {
+                            declared = Some((declarator, false));
+                        }
+                    }
+                }
+            }
+            if declared.is_some() {
+                break;
+            }
+            if scope.kind() == "for_in_statement" {
+                if let Some(left) = scope.child_by_field_name("left") {
+                    if text_of(left, &source) == name {
+                        declared = Some((scope, false));
+                        break;
+                    }
+                }
+            }
+        }
+        at = scope.parent();
+    }
+    let (holder, parameter) = declared?;
+    let scripts = Scripts { root, path, text };
+    let annotated = holder.child_by_field_name("type").map(|ty| {
+        text_of(ty, &source)
+            .trim_start_matches(':')
+            .trim()
+            .to_string()
+    });
+    let class = annotated.or_else(|| {
+        let use_site = holder
+            .child_by_field_name("name")
+            .filter(|n| *n == node)
+            .is_none();
+        let found = if use_site {
+            script_type(&scripts, &source, node, 0).map(|(found, _)| found.class.name)
+        } else {
+            holder
+                .child_by_field_name("value")
+                .and_then(|value| script_type(&scripts, &source, value, 1))
+                .map(|(found, _)| found.class.name)
+        };
+        // `new Foo()` says its class even when Foo's file cannot be read.
+        found.or_else(|| {
+            let value = holder.child_by_field_name("value")?;
+            let constructor = (value.kind() == "new_expression")
+                .then(|| value.child_by_field_name("constructor"))??;
+            Some(text_of(constructor, &source).to_string())
+        })
+    });
+    let shown = if parameter || holder.kind() == "for_in_statement" {
+        holder
+    } else {
+        holder.parent().unwrap_or(holder)
+    };
+    let declaration: String = text_of(shown, &source)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(160)
+        .collect();
+    Some(deps::LocalInfo {
+        name,
+        class,
+        line: shown.start_position().row as u32 + 1,
+        declaration: declaration.trim_end_matches('{').trim_end().to_string(),
+        parameter,
+    })
 }
 
 #[cfg(test)]

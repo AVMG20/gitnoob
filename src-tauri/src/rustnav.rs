@@ -3591,11 +3591,35 @@ pub fn quick_info(root: &Path, path: &str, offset: u32, text: Option<&str>) -> O
                     "impl_item" | "trait_item" | "enum_item" | "struct_item" | "union_item"
                 )
             });
-            let item = engine.item_from(&module, &src, parent, owner)?;
-            return engine.info_for_item(&item, 1);
+            if let Some(item) = engine.item_from(&module, &src, parent, owner) {
+                return engine.info_for_item(&item, 1);
+            }
         }
     }
-    match engine.what_is(&src, byte)? {
+    // A `let`, a parameter or a pattern's own name: the variable and its
+    // type, as on any of its uses.
+    let own_binding = || -> Option<Found> {
+        let mut at = node;
+        if !is_name(at) && byte > 0 {
+            at = src.root().descendant_for_byte_range(byte - 1, byte - 1)?;
+        }
+        if at.kind() != "identifier" {
+            return None;
+        }
+        // A `let` is only seen from after it: ask from what follows it.
+        let from = ancestors(at)
+            .find(|n| n.kind() == "let_declaration")
+            .and_then(|statement| statement.next_sibling())
+            .unwrap_or(at);
+        let ctx = engine.here(&src, from);
+        let binding = binding(&ctx, from, src.of(at))?;
+        if binding.at != (at.start_byte(), at.end_byte()) {
+            return None;
+        }
+        let ty = engine.binding_type(&ctx, &binding, 0);
+        Some(Found::Local(binding, ty))
+    };
+    match engine.what_is(&src, byte).or_else(own_binding)? {
         Found::Defs(defs, ty) => {
             let count = defs.len() as u32;
             let def = defs.into_iter().next()?;

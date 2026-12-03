@@ -64,7 +64,7 @@ pub struct Jump {
 /// folder that git ignores. Read-only in the editor, never counted.
 pub fn is_dependency(root: &Path, relative: &str) -> bool {
     // A Rust crate's source outside the work tree (cargo.rs).
-    if crate::cargo::is_virtual(relative) {
+    if crate::cargo::is_virtual(relative) || crate::gomod::is_virtual(relative) {
         return true;
     }
     let inside = relative
@@ -2601,4 +2601,188 @@ return array(
         assert_eq!(tag.returns.as_deref(), Some("\\X\\Factory"));
         assert!(method_tag(" * @return void").is_none());
     }
+}
+
+// --- a variable, for the hover ---------------------------------------------------------
+
+/// What the hover says of a local variable or parameter: its class as far as
+/// the code declares it, and the line that brings it in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalInfo {
+    pub name: String,
+    /// Fully qualified in PHP, the class's name in a script.
+    pub class: Option<String>,
+    /// From 1, in the file asked about.
+    pub line: u32,
+    /// The parameter as written, or the statement that assigns it first.
+    pub declaration: String,
+    pub parameter: bool,
+}
+
+/// The first statement-like node at or above `node`, for showing a line.
+fn statement_of(node: Node) -> Node {
+    let mut at = node;
+    while let Some(parent) = at.parent() {
+        if at.kind().ends_with("statement") || parent.kind() == "compound_statement" {
+            break;
+        }
+        at = parent;
+    }
+    at
+}
+
+fn first_line(node: Node, source: &str) -> String {
+    let text = text_of(node, source);
+    let line = text.lines().next().unwrap_or("").trim();
+    let line: String = line.chars().take(160).collect();
+    line.trim_end_matches('{').trim_end().to_string()
+}
+
+/// A PHP variable at `byte` (`$user`, not `$this` or a property): its class
+/// the way ⌘-click works it out, and where it is declared.
+pub fn php_variable_at(root: &Path, path: &str, text: &str, byte: usize) -> Option<LocalInfo> {
+    let tree = parse_php(text)?;
+    let mut node = None;
+    for at in [byte, byte.saturating_sub(1)] {
+        let mut found = tree.root_node().named_descendant_for_byte_range(at, at)?;
+        if found.kind() == "name" {
+            found = found.parent()?;
+        }
+        if found.kind() == "variable_name" {
+            node = Some(found);
+            break;
+        }
+    }
+    let node = node?;
+    let name = text_of(node, text).trim_start_matches('$').to_string();
+    if name.is_empty() || name == "this" {
+        return None;
+    }
+    // `Foo::$count` is a static property, `$a->$b` names a member.
+    if node.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            "scoped_property_access_expression" | "member_access_expression"
+        ) && p.child_by_field_name("object") != Some(node)
+            && p.child_by_field_name("scope") != Some(node)
+    }) {
+        return None;
+    }
+    let imports = imports_in(tree.root_node(), text);
+    let scope = Here {
+        root,
+        path,
+        source: text,
+        imports: &imports,
+    };
+    let function = enclosing_function(node);
+    let mut declared: Option<(Node, bool)> = None;
+    if let Some(function) = function {
+        if let Some(parameters) = function.child_by_field_name("parameters") {
+            for parameter in named_children(parameters) {
+                let mine = parameter
+                    .child_by_field_name("name")
+                    .is_some_and(|var| text_of(var, text).trim_start_matches(['&', '$']) == name);
+                if mine {
+                    declared = Some((parameter, true));
+                    break;
+                }
+            }
+        }
+        if declared.is_none() {
+            // The first assignment, `foreach … as $x`, or `catch (E $x)`, in order.
+            let mut stack = function
+                .child_by_field_name("body")
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut first: Option<Node> = None;
+            while let Some(at) = stack.pop() {
+                if first.is_some_and(|seen| at.start_byte() >= seen.start_byte()) {
+                    continue;
+                }
+                let found = match at.kind() {
+                    "assignment_expression" | "reference_assignment_expression" => {
+                        at.child_by_field_name("left").is_some_and(|left| {
+                            left.kind() == "variable_name"
+                                && text_of(left, text) == format!("${name}")
+                        })
+                    }
+                    "foreach_statement" | "catch_clause" => {
+                        named_children(at).iter().any(|child| {
+                            let var = if child.kind() == "pair" {
+                                named_children(*child).last().copied()
+                            } else {
+                                Some(*child)
+                            };
+                            var.is_some_and(|var| {
+                                var.kind() == "variable_name"
+                                    && text_of(var, text) == format!("${name}")
+                            })
+                        })
+                    }
+                    _ => false,
+                };
+                if found {
+                    first = Some(at);
+                    continue;
+                }
+                let mut children = named_children(at);
+                children.reverse();
+                stack.extend(children);
+            }
+            declared = first.map(|at| (at, false));
+        }
+    }
+    // On the name an assignment declares, the type is what it is given.
+    let assigned = node.parent().filter(|p| {
+        p.kind() == "assignment_expression" && p.child_by_field_name("left") == Some(node)
+    });
+    let class = match assigned {
+        Some(assignment) => {
+            let documented = assignment
+                .parent()
+                .filter(|p| p.kind() == "expression_statement")
+                .and_then(|statement| statement.prev_named_sibling())
+                .filter(|comment| comment.kind() == "comment")
+                .and_then(|comment| var_comment(text_of(comment, text)))
+                .filter(|(_, var)| var.map_or(true, |var| var == name))
+                .and_then(|(ty, _)| doc_class(ty, &imports));
+            documented.or_else(|| {
+                assignment
+                    .child_by_field_name("right")
+                    .and_then(|right| php_type(&scope, right, 1))
+            })
+        }
+        None => php_type(&scope, node, 0),
+    };
+    let (line, declaration, parameter) = match declared {
+        Some((at, true)) => (
+            at.start_position().row as u32 + 1,
+            text_of(at, text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            true,
+        ),
+        Some((at, false)) => {
+            let shown = if matches!(at.kind(), "foreach_statement" | "catch_clause") {
+                at
+            } else {
+                statement_of(at)
+            };
+            (
+                shown.start_position().row as u32 + 1,
+                first_line(shown, text),
+                false,
+            )
+        }
+        None => (node.start_position().row as u32 + 1, String::new(), false),
+    };
+    Some(LocalInfo {
+        name: format!("${name}"),
+        class,
+        line,
+        declaration,
+        parameter,
+    })
 }

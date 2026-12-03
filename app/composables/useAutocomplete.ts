@@ -111,8 +111,11 @@ interface FrameworkCompletions {
 const TEMPLATE = /\.(blade\.php|phtml)$/i
 const SCRIPT = /\.(m|c)?(j|t)sx?$|\.vue$/i
 const RUST = /\.rs$/i
+const GO = /\.go$/i
+/** The languages whose names in scope the backend works out from the editor's text. */
+const SCOPED = /\.(rs|go)$/i
 /** The languages the backend knows members in. */
-const MEMBERS = /\.(php|phtml|m?[jt]sx?|c[jt]s|vue|rs)$/i
+const MEMBERS = /\.(php|phtml|m?[jt]sx?|c[jt]s|vue|rs|go)$/i
 
 /** Whether `pos` is inside a comment or a string (not in an interpolation in one). */
 export function quiet(state: EditorState, pos: number): boolean {
@@ -147,6 +150,12 @@ export function memberAccess(path: string, before: string): string | null {
     const scoped = /([A-Za-z0-9_>])::[A-Za-z0-9_]*$/.exec(before)
     if (scoped) return '::'
     const dotted = /([A-Za-z0-9_)\]?])\.[A-Za-z0-9_]*$/.exec(before)
+    if (!dotted || /(^|[^A-Za-z0-9_])[0-9]+\.[A-Za-z0-9_]*$/.test(before)) return null
+    return '.'
+  }
+  if (GO.test(path)) {
+    // `value.`, `pkg.`, `call().`, `xs[0].`; not `1.` or `...`.
+    const dotted = /([A-Za-z0-9_)\]])\.[A-Za-z0-9_]*$/.exec(before)
     if (!dotted || /(^|[^A-Za-z0-9_])[0-9]+\.[A-Za-z0-9_]*$/.test(before)) return null
     return '.'
   }
@@ -316,8 +325,8 @@ export function autocomplete(options: AutocompleteOptions): Extension {
     if (!MEMBERS.test(path)) return null
     if (!(await settle(context))) return null
     const mine = ++latestNames
-    // Rust: with the text, so the names in scope at the caret come first.
-    const rust = RUST.test(path)
+    // Rust and Go: with the text, so the names in scope at the caret come first.
+    const rust = SCOPED.test(path)
     const found = await invokeAt<SymbolItem[]>(options.repo, 'complete_symbols', {
       prefix: word,
       path,
@@ -334,7 +343,7 @@ export function autocomplete(options: AutocompleteOptions): Extension {
           label: item.name,
           type: item.kind === 'macro' ? 'function' : item.kind,
           // A Rust name in scope says what it is rather than where its file is.
-          detail: rust && !RUST.test(item.path) ? item.path : folder(item.path),
+          detail: rust && !SCOPED.test(item.path) ? item.path : folder(item.path),
           // The backend's order among names that match as well.
           boost: Math.max(1, 40 - rank),
           apply: (view, completion, from, to) => {

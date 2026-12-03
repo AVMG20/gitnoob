@@ -1036,13 +1036,14 @@ function own() {
 function hover() {
   return quickInfo({
     path: () => props.path,
-    // A Rust crate's source resolves its own names (rustnav.rs), so the
-    // hover works inside `~cargo/…` as it does in the project.
+    // A Rust crate's or Go module's source resolves its own names
+    // (rustnav.rs, gonav.rs), so the hover works inside `~cargo/…` and
+    // `~go/…` as it does in the project.
     enabled: () =>
       named() &&
       !props.locked &&
       !lent &&
-      (reason.value !== 'dependency' || /\.rs$/i.test(props.path)) &&
+      (reason.value !== 'dependency' || /\.(rs|go)$/i.test(props.path)) &&
       reason.value !== 'large',
     ask: (offset, now) =>
       invokeAt<QuickInfo | null>(repo, 'quick_info', { path: props.path, offset, text: now }).catch(() => null),

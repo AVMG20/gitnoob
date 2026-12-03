@@ -99,9 +99,10 @@ function paintDoc(
   doc: string,
   into: HTMLElement,
   code?: (text: string, lang: string, into: HTMLElement) => void,
-  rust = false
+  rust = false,
+  go = false
 ) {
-  const lines = doc.split('\n')
+  const lines = (go ? goDocMarkdown(doc) : doc).split('\n')
   const prose: string[] = []
   const flush = () => {
     if (!prose.length) return
@@ -117,7 +118,7 @@ function paintDoc(
     const fence = /^(```|~~~)\s*([\w+-]*)/.exec(trimmed)
     if (fence) {
       flush()
-      const lang = fence[2] || (rust ? 'rust' : '')
+      const lang = fence[2] || (rust ? 'rust' : go ? 'go' : '')
       const body: string[] = []
       for (at++; at < lines.length && !lines[at]!.trim().startsWith(fence[1]!); at++) body.push(lines[at]!)
       const kept = lang === 'rust' || /^(ignore|no_run|should_panic|compile_fail|edition\d+)/.test(lang)
@@ -134,7 +135,7 @@ function paintDoc(
       flush()
       continue
     }
-    const heading = rust ? /^#{1,6}\s+(.*)$/.exec(trimmed) : null
+    const heading = rust || go ? /^#{1,6}\s+(.*)$/.exec(trimmed) : null
     if (heading) {
       flush()
       const h = document.createElement('div')
@@ -172,6 +173,36 @@ function paintDoc(
   flush()
 }
 
+/**
+ * A Go doc comment as the Markdown `paintDoc` reads: indented lines are a
+ * code block, and a doc link (`[Name]`, `[*Response]`, `[http.Handler]`)
+ * is code in a line.
+ */
+export function goDocMarkdown(doc: string): string {
+  const out: string[] = []
+  let block = false
+  for (const line of doc.split('\n')) {
+    const indented = /^(\t| {2,})\S/.test(line)
+    if (indented && !block) {
+      out.push('```go')
+      block = true
+    } else if (!indented && block && line.trim()) {
+      out.push('```')
+      block = false
+    }
+    if (block) {
+      out.push(line.replace(/^(\t| {1,4})/, ''))
+      continue
+    }
+    out.push(line.replace(/\[(\*?[A-Za-z_][\w.]*)\]/g, '`$1`'))
+  }
+  if (block) {
+    while (out.length && !out[out.length - 1]!.trim()) out.pop()
+    out.push('```')
+  }
+  return out.join('\n')
+}
+
 /** The card itself. */
 export function quickInfoCard(
   view: EditorView,
@@ -196,11 +227,12 @@ export function quickInfoCard(
     doc.className = 'cm-quick-doc'
     // Code in the docs is coloured as the file is, when it is in its language.
     const rust = /\.rs$/i.test(info.path)
+    const go = /\.go$/i.test(info.path)
     const paintCode = (text: string, lang: string, into: HTMLElement) => {
-      const same = !lang || lang === 'rust' ? rust : false
+      const same = !lang || lang === 'rust' ? rust : lang === 'go' ? go : false
       paintSignature(view, text, same ? language : null, into)
     }
-    paintDoc(info.doc, doc, paintCode, rust)
+    paintDoc(info.doc, doc, paintCode, rust, go)
     card.append(doc)
   }
   const where = document.createElement('button')
