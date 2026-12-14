@@ -297,6 +297,9 @@ fn note(
     ignore: &mut Ignore,
 ) {
     let Ok(event) = event else { return };
+    if only_read(&event.kind) {
+        return;
+    }
     // The editor's own save goes through a temp file renamed over the real
     // one: the temp file is nobody's business, and the rename only replaced
     // a file that was already there.
@@ -342,6 +345,14 @@ fn note(
             None => {}
         }
     }
+}
+
+/// A file opened or read, not written. inotify reports opens, and the code
+/// index re-reading the files it was told about opened them again, so one
+/// read anywhere in the tree kept the index parsing those files forever.
+fn only_read(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    matches!(kind, EventKind::Access(access) if *access != AccessKind::Close(AccessMode::Write))
 }
 
 /// A temp file `edit.rs` writes before renaming it over the file it saves.
@@ -694,6 +705,42 @@ mod tests {
                 work_tree: true
             }
         );
+    }
+
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, EventKind};
+        let mut pending = Changed::default();
+        let mut touched = HashSet::new();
+        for kind in [
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Read,
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            let event = notify::Event::new(EventKind::Access(kind)).add_path(at("app/a.rs"));
+            note(
+                &mut pending,
+                &mut touched,
+                Ok(event),
+                &plain(),
+                &mut Ignore::none(),
+            );
+        }
+        assert_eq!(pending, Changed::default());
+        assert!(touched.is_empty());
+
+        // Closing a file that was written is how a write ends.
+        let event = notify::Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+            .add_path(at("app/a.rs"));
+        note(
+            &mut pending,
+            &mut touched,
+            Ok(event),
+            &plain(),
+            &mut Ignore::none(),
+        );
+        assert!(pending.work_tree);
+        assert_eq!(touched, HashSet::from([at("app/a.rs")]));
     }
 
     #[test]

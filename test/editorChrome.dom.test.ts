@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { EditorView } from '@codemirror/view'
-import { ensureSyntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, language } from '@codemirror/language'
 import FileEditor from '~/components/FileEditor.vue'
 import SettingsModal from '~/components/SettingsModal.vue'
 import AppModal from '~/components/AppModal.vue'
@@ -81,9 +81,10 @@ async function show() {
     global: { components: { AppModal } }
   })
   await flushPromises()
-  // The language arrives after the view: wait for it and for the tree.
-  await new Promise((done) => setTimeout(done, 20))
   const view = EditorView.findFromDOM(wrapper.find('.cm-editor').element as HTMLElement)!
+  // The language is imported after the view, and the first import on a cold
+  // runner can take far longer than a fixed wait allows.
+  await vi.waitFor(() => expect(view.state.facet(language)).not.toBeNull(), { timeout: 5000 })
   ensureSyntaxTree(view.state, view.state.doc.length, 5000)
   return { w: wrapper, view }
 }
