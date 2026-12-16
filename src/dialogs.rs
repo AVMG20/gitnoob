@@ -704,6 +704,32 @@ pub fn tidy_dialog(project: &Entity<Project>, window: &mut Window, cx: &mut App)
         .detach();
 }
 
+/// Deletes the local branches picked in the sidebar, after a look at the list.
+pub fn delete_branches_dialog(project: &Entity<Project>, doomed: Vec<gitnoob_core::refs::Doomed>, window: &mut Window, cx: &mut App) {
+    if doomed.is_empty() {
+        return;
+    }
+    let mut spec = FormSpec::new(format!("Delete {} branches", doomed.len()), "Delete ticked branches").danger();
+    spec.width = 520.;
+    spec = spec.note("Only these local branches go; their remote copies stay. Deleting can be undone.".to_string(), false);
+    spec.picks = doomed.iter().map(|d| (d.name.clone(), d.oid.chars().take(7).collect(), true)).collect();
+    let project = project.clone();
+    open_form(spec, window, cx, move |v, _, cx| {
+        let picked: Vec<gitnoob_core::refs::Doomed> = doomed.iter().zip(v.picked.iter()).filter(|(_, on)| **on).map(|(d, _)| d.clone()).collect();
+        if picked.is_empty() {
+            return Err("Tick at least one branch".into());
+        }
+        project.update(cx, |p, cx| {
+            p.op("Deleting branches…", move |s| cmd::delete_branches(s, picked), |p, res, cx| {
+                if let Ok(r) = res {
+                    ops::deletion_toast(p, &r, cx);
+                }
+            }, cx)
+        });
+        Ok(())
+    });
+}
+
 /// Stashes dropped or popped but still in the object store.
 pub fn lost_stashes_dialog(project: &Entity<Project>, window: &mut Window, cx: &mut App) {
     let task = project.read(cx).call(cx, cmd::lost_stashes);

@@ -69,6 +69,29 @@ pub fn run(app: WeakEntity<GitnoobApp>, window: &mut Window, cx: &mut App) {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     continue;
                 }
+                // `click=x,y[,shift][,cmd][,ctrl][,alt]`: a left click with those keys held;
+                // `rclick=x,y` a right click (opens context menus).
+                if cmd == "click" || cmd == "rclick" {
+                    let parts: Vec<&str> = arg.split(',').map(str::trim).collect();
+                    let (Some(x), Some(y)) = (parts.first().and_then(|n| n.parse::<f32>().ok()), parts.get(1).and_then(|n| n.parse::<f32>().ok())) else { continue };
+                    let has = |k: &str| parts.iter().skip(2).any(|p| *p == k);
+                    let m = Modifiers { shift: has("shift"), platform: has("cmd"), control: has("ctrl"), alt: has("alt"), ..Default::default() };
+                    let button = if cmd == "rclick" { MouseButton::Right } else { MouseButton::Left };
+                    let position = point(px(x), px(y));
+                    for e in [
+                        PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: m }),
+                        PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: m, click_count: 1, first_mouse: false }),
+                        PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: m, click_count: 1 }),
+                    ] {
+                        cx.update(|window, cx| {
+                            window.dispatch_event(e, cx);
+                            window.draw(cx).clear(cx);
+                        })
+                        .ok();
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    continue;
+                }
                 // `sdrag=x1,y1,x2,y2[,clicks]`: press at (x1, y1), drag to (x2, y2), release
                 // (text selection); `clicks` sets the press's click count (2 = double-click).
                 if cmd == "sdrag" {

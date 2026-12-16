@@ -147,6 +147,10 @@ pub struct Sidebar {
     selected: Option<Key>,
     /// Stashes ⌘-clicked for "apply several".
     picked_stashes: HashSet<usize>,
+    /// Local branches picked with ⌘/Ctrl- or Shift-click, for the menu that acts on all of them;
+    /// `pick_anchor` is where a Shift-click range starts.
+    picked: Vec<String>,
+    pick_anchor: Option<String>,
     remote_budget: usize,
     focus_handle: FocusHandle,
     /// One scroll per section; `heights` the sections' weights (px, from `ui-state.json`),
@@ -194,6 +198,8 @@ impl Sidebar {
             rows: Arc::new(Vec::new()),
             selected: None,
             picked_stashes: HashSet::new(),
+            picked: Vec::new(),
+            pick_anchor: None,
             remote_budget: 200,
             focus_handle: cx.focus_handle(),
             scrolls: HashMap::new(),
@@ -373,7 +379,7 @@ impl Sidebar {
                     let mut list: Vec<_> = all.iter().filter(|r| self.matches(&format!("{} {} {}", p.review_ref(r.number), r.title, r.source_branch)).is_some()).collect();
                     // The checked-out branch's first, then ready ones, drafts last.
                     list.sort_by_key(|r| (!r.is_current, r.draft));
-                    if section(&mut rows, "reviews", label, list.len(), None) {
+                    if section(&mut rows, "reviews", label, list.len(), Some("review")) {
                         for r in &list {
                             rows.push(Row {
                                 key: Key::Review(r.number),
@@ -472,6 +478,8 @@ impl Sidebar {
             });
         }
 
+        // Picks that are no longer listed (deleted, filtered out) drop out.
+        self.picked.retain(|n| rows.iter().any(|r| matches!(&r.key, Key::Local(k) if k == n)));
         self.rows = Arc::new(rows);
     }
 
@@ -496,6 +504,96 @@ impl Sidebar {
         });
         self.rebuild(cx);
         cx.notify();
+    }
+
+    /// ⌘/Ctrl-click (`range` false) adds or removes a branch; Shift-click picks every branch
+    /// between the anchor and this one. The branch selected before the first pick joins in, as in
+    /// Finder.
+    fn pick_branch(&mut self, name: &str, prev: Option<&Key>, range: bool) {
+        let prev = match prev {
+            Some(Key::Local(n)) => Some(n.clone()),
+            _ => None,
+        };
+        if range {
+            let locals: Vec<&String> = self.rows.iter().filter_map(|r| if let Key::Local(n) = &r.key { Some(n) } else { None }).collect();
+            let from = self.pick_anchor.clone().or(prev).and_then(|a| locals.iter().position(|n| **n == a));
+            let to = locals.iter().position(|n| *n == name);
+            if let (Some(a), Some(b)) = (from, to) {
+                self.picked = locals[a.min(b)..=a.max(b)].iter().map(|n| n.to_string()).collect();
+                return;
+            }
+            self.picked = vec![name.to_string()];
+        } else {
+            if self.picked.is_empty() {
+                if let Some(p) = prev.filter(|p| p != name) {
+                    self.picked.push(p);
+                }
+            }
+            match self.picked.iter().position(|n| n == name) {
+                Some(i) => {
+                    self.picked.remove(i);
+                }
+                None => self.picked.push(name.to_string()),
+            }
+        }
+        self.pick_anchor = Some(name.to_string());
+    }
+
+    /// Dims (or undims) several branches in the list at once.
+    fn set_hidden(&mut self, names: &[String], dim: bool, cx: &mut Context<Self>) {
+        let root = self.project.read(cx).root.to_string_lossy().into_owned();
+        shell_store::update(cx, |s| {
+            let list = s.hidden_branches.entry(root.clone()).or_default();
+            for n in names {
+                let at = list.iter().position(|x| x == n);
+                match (dim, at) {
+                    (true, None) => list.push(n.clone()),
+                    (false, Some(i)) => {
+                        list.remove(i);
+                    }
+                    _ => {}
+                }
+            }
+            if list.is_empty() {
+                s.hidden_branches.remove(&root);
+            }
+        });
+        self.rebuild(cx);
+        cx.notify();
+    }
+
+    /// The menu for several picked branches.
+    fn picked_menu(&self, menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
+        use shell_menu::item;
+        let icon = |n: &'static str| Icon::new(Lucide(n));
+        let names = self.picked.clone();
+        let n = names.len();
+        let root = self.project.read(cx).root.to_string_lossy().into_owned();
+        let hidden = shell_store::get(cx).hidden_branches.get(&root).cloned().unwrap_or_default();
+        let all_dim = names.iter().all(|x| hidden.contains(x));
+        let head = self.project.read(cx).head_branch();
+        let doomed: Vec<gitnoob_core::refs::Doomed> = self
+            .rows
+            .iter()
+            .filter_map(|r| match (&r.key, &r.kind) {
+                (Key::Local(name), Kind::Local { oid, .. }) if names.contains(name) && Some(name) != head.as_ref() => Some(gitnoob_core::refs::Doomed { name: name.clone(), oid: oid.clone() }),
+                _ => None,
+            })
+            .collect();
+        let (w1, w2) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (n1, n2) = (names.clone(), names.clone());
+        let project = self.project.clone();
+        shell_menu::menu(menu)
+            .label(format!("{n} branches"))
+            .item(item(if all_dim { format!("Undim {n} in the list") } else { format!("Dim {n} in the list") }).icon(icon(if all_dim { "eye" } else { "eye-off" })).on_click(move |_, _, cx| {
+                w1.update(cx, |this, cx| this.set_hidden(&n1, !all_dim, cx)).ok();
+            }))
+            .item(item("Copy branch names").icon(icon("copy")).on_click(move |_, _, cx| copy(cx, n2.join("\n"), "Branch names")))
+            .separator()
+            .item(item(format!("Delete {} branches…", doomed.len())).icon(icon("trash-2")).danger().disabled(doomed.is_empty()).on_click(move |_, window, cx| {
+                w2.update(cx, |this, _| this.picked.clear()).ok();
+                crate::dialogs::delete_branches_dialog(&project, doomed.clone(), window, cx);
+            }))
     }
 
     fn toggle_hidden(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -812,6 +910,9 @@ impl Sidebar {
 
     fn build_menu(&self, row: &Row, menu: PopupMenu, window: &mut Window, cx: &mut Context<Self>) -> PopupMenu {
         let _ = window;
+        if matches!(&row.key, Key::Local(n) if self.picked.len() > 1 && self.picked.contains(n)) {
+            return self.picked_menu(menu, cx);
+        }
         let project = self.project.clone();
         let p = project.read(cx);
         let head = p.head_branch().unwrap_or_default();
@@ -838,6 +939,10 @@ impl Sidebar {
                 "remotes" => menu
                     .item(item("Add remote…").icon(icon("plus")).on_click(act!(|pj, w, cx| crate::dialogs::remote_dialog(&pj, None, w, cx))))
                     .item(item("Fetch all").icon(icon("refresh-cw")).on_click(act!(|pj, w, cx| ops::fetch(&pj, None, cx)))),
+                "reviews" => {
+                    let what = if project.read(cx).reviews_label() == "Merge requests" { "New merge request…" } else { "New pull request…" };
+                    menu.item(item(what).icon(icon("git-pull-request-create")).on_click(act!(|pj, w, cx| ops::create_review(&pj, None, w, cx))))
+                }
                 "tags" => menu.item(item("New tag on HEAD…").icon(icon("tag")).on_click(act!(|pj, w, cx| crate::dialogs::tag_dialog(&pj, "HEAD".into(), w, cx)))),
                 "stashes" => menu
                     .item(item("Stash everything").icon(icon("archive")).on_click(act!(|pj, w, cx| ops::stash_push(&pj, None, cx))))
@@ -1215,8 +1320,11 @@ impl Sidebar {
             .children(crate::shell_widgets::indent_guides(guides, cx));
 
         let is_header = matches!(row.kind, Kind::Section { .. });
+        let picked = matches!(&row.key, Key::Local(n) if self.picked.len() > 1 && self.picked.contains(n));
         el = el.map(|el| {
-            if selected && focused {
+            if picked {
+                el.bg(if focused { c.selected } else { c.elevated })
+            } else if selected && focused {
                 el.bg(c.selected)
             } else if selected {
                 el.bg(c.elevated)
@@ -1275,6 +1383,7 @@ impl Sidebar {
                                     "stash" => crate::dialogs::stash_dialog(&project, window, cx),
                                     "worktree" => crate::dialogs::worktree_dialog(&project, None, None, window, cx),
                                     "submodule" => crate::dialogs::submodule_dialog(&project, window, cx),
+                                    "review" => ops::create_review(&project, None, window, cx),
                                     _ => {}
                                 }
                             }),
@@ -1415,10 +1524,19 @@ impl Sidebar {
         // Clicks.
         let r = row.clone();
         el = el.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            this.selected = Some(r.key.clone());
+            let prev = this.selected.replace(r.key.clone());
             window.focus(&this.focus_handle, cx);
             let m = ev.modifiers();
+            let picking = (m.shift || m.secondary(cx)) && matches!(r.key, Key::Local(_));
+            if !picking {
+                this.picked.clear();
+                this.pick_anchor = match &r.key {
+                    Key::Local(n) => Some(n.clone()),
+                    _ => None,
+                };
+            }
             match (&r.key, &r.kind) {
+                (Key::Local(name), _) if picking => this.pick_branch(name, prev.as_ref(), m.shift),
                 (Key::Local(name), Kind::Local { oid, .. }) if m.alt => this.solo_click(format!("refs/heads/{name}"), oid.clone(), cx),
                 (Key::Remote(name), Kind::Remote { oid, .. }) if m.alt => this.solo_click(format!("refs/remotes/{name}"), oid.clone(), cx),
                 (Key::Stash(i), _) if m.platform => {
@@ -1464,6 +1582,10 @@ impl Sidebar {
         el = el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {
+                // Right-clicking a picked branch keeps the picks for their menu; anything else drops them.
+                if !matches!(&k, Key::Local(n) if this.picked.contains(n)) {
+                    this.picked.clear();
+                }
                 this.selected = Some(k.clone());
                 cx.notify();
             }),
