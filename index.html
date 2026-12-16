@@ -4,696 +4,634 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>gitnoob — git for noobs. Fast, free and open source.</title>
-  <meta name="description" content="Git for noobs. Merge, rebase and undo by dragging and clicking, and see the git command behind every click. Blazing fast, free and open source, for macOS, Windows and Linux." />
-  <meta name="theme-color" content="#0e1012" />
+  <meta name="description" content="Git for noobs. Merge, rebase and undo by dragging and clicking, and see the git command behind every click. A native app in Rust, free and open source, for macOS, Windows and Linux." />
+  <meta name="theme-color" content="#17191d" />
   <link rel="icon" type="image/png" href="app-icon.png" />
   <meta property="og:title" content="gitnoob" />
   <meta property="og:description" content="Git for noobs. Drag, drop, undo, and see the git command behind every click." />
-  <meta property="og:image" content="https://gitnoob.avmg.nl/docs/screenshots/main-window.png?v=2" />
-  <link rel="preload" href="docs/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="docs/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+  <meta property="og:image" content="https://gitnoob.bitploy.nl/docs/screenshots/main-window.png?v=3" />
   <style>
-    @font-face { font-family: "Bricolage Grotesque"; src: url("docs/fonts/bricolage-grotesque.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
-    @font-face { font-family: "Inter"; src: url("docs/fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
-    @font-face { font-family: "Commit Mono"; src: url("docs/fonts/commit-mono.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-
-    /* The colours are the app's own Graphite theme, the one it shows when the system is dark, so the page and the screenshots agree. */
+    /* The page uses the app's own dark theme (src/theme.rs): same colours, the system UI font,
+       Menlo for code, 4px corners, hairlines instead of boxes. */
     :root {
-      --page: #0e1012;
-      --canvas: #141618;
-      --panel: #1c1e21;
-      --surface: #212326;
-      --raised: #282a2d;
-      --hover: #313337;
-      --line: #292b2e;
-      --line-2: #3c3e42;
-      --fg: #e1e4eb;
-      --bright: #f5f6f9;
-      --muted: #9ea2a8;
-      --subtle: #81858b;
-      --blue: #6d9ffe;
-      --orange: #f2af48;
-      --green: #5ac576;
-      --pink: #ef7685;
-      --purple: #b08af0;
-      --add-bg: #24342c;
-      --add-line: #31573e;
-      --del-bg: #372629;
-      --del-line: #633236;
-      --display: "Bricolage Grotesque", "Inter", ui-sans-serif, system-ui, sans-serif;
-      --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      --mono: "Commit Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --rail: 36px;   /* where the main lane runs, from the page's left edge */
-      --gutter: 84px; /* where the content starts */
       color-scheme: dark;
+      --bg: #131519;
+      --sidebar: #191c20;
+      --title-bar: #17191d;
+      --recessed: #111216;
+      --popover: #1b1e22;
+      --elevated: #24282d;
+      --hover: #22262b;
+      --selected: #2e3339;
+      --border: #23262b;
+      --border-strong: #2c3036;
+      --input-border: #2a2e33;
+      --text: #dee0e2;
+      --muted: #8b8e90;
+      --placeholder: #5c5e62;
+      --line-number: #4e5157;
+      --accent: #4f8ff7;
+      --accent-soft: #4f8ff726;
+      --primary-hover: #639cf8;
+      --primary-active: #3f7fe6;
+      --match: #74a6f9;
+      --success: #7ec699;
+      --warning: #e5c07b;
+      --danger: #e06c75;
+      --added: #7ec699;
+      --removed: #e06c75;
+      --renamed: #c678dd;
+      --added-bg: #7ec6991a;
+      --removed-bg: #e06c751a;
+      --picked-bg: #4f8ff733;
+      --syn-keyword: #c678dd;
+      --syn-function: #74ade8;
+      --syn-type: #e5c07b;
+      --syn-string: #98c379;
+      --syn-number: #d19a66;
+      --syn-comment: #5c6370;
+      --syn-punct: #8b8e90;
+      --lane-blue: #74ade8;
+      --lane-purple: #b98ce0;
+      --lane-green: #7ec699;
+      --lane-orange: #d19a66;
+      --shadow-popover: 0 10px 15px -3px rgb(0 0 0 / .1), 0 4px 6px -4px rgb(0 0 0 / .1);
+      --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      --font-code: Menlo, "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
     }
     *, *::before, *::after { box-sizing: border-box; }
-    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; overflow-x: clip; }
-    body {
-      margin: 0;
-      background: var(--page);
-      color: var(--fg);
-      font: 16px/1.6 var(--sans);
-      -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
-    }
+    html { -webkit-text-size-adjust: 100%; scroll-padding-top: 64px; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
     a { color: inherit; text-decoration: none; }
     button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
     img { display: block; max-width: 100%; height: auto; }
-    code, kbd, pre { font-family: var(--mono); }
-    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
-    ::selection { background: color-mix(in oklab, var(--blue) 40%, transparent); }
+    code, kbd, pre { font-family: var(--font-code); }
+    p { margin: 0; }
+    :focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    ::selection { background: #74ade840; }
+    .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .i.s12 { width: 12px; height: 12px; } .i.s14 { width: 14px; height: 14px; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
 
-    /* Nav */
-    .nav { position: fixed; inset: 0 0 auto; z-index: 50; border-bottom: 1px solid transparent; transition: background .2s, border-color .2s; }
-    .nav.scrolled { background: color-mix(in oklab, var(--page) 78%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom-color: var(--line); }
-    .nav-inner { max-width: 1240px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 28px; }
-    .brand { display: flex; align-items: center; gap: 10px; font: 700 20px/1 var(--display); letter-spacing: -0.02em; color: var(--bright); }
-    .brand img { width: 30px; height: 30px; }
-    .nav-links { margin-left: auto; display: flex; align-items: center; gap: 26px; font-size: 14.5px; color: var(--muted); }
-    .nav-links a:not(.btn):hover { color: var(--bright); }
+    /* Buttons and small parts, as the app draws them */
+    .btn { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 4px; border: 1px solid transparent; font-size: 14px; white-space: nowrap; color: var(--text); }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--primary-hover); }
+    .btn.primary:active { background: var(--primary-active); }
+    .btn.outline { border-color: var(--input-border); }
+    .btn.outline:hover, .btn.ghost:hover { background: var(--selected); }
+    .btn.big { height: 36px; padding: 0 14px; }
+    .btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
+    .btn:disabled { cursor: default; color: var(--placeholder); background: transparent; border-color: var(--input-border); }
+    .icon-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
+    .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+    .icon-btn:disabled { color: var(--placeholder); cursor: default; }
+    .icon-btn.nudge { color: var(--text); background: var(--accent-soft); }
+    .pill { height: 22px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px; border-radius: 11px; background: var(--elevated); font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .pill.accent { background: var(--accent-soft); color: var(--match); }
+    .pill.warn { background: #e5c07b1f; color: var(--warning); }
+    .pill.ok { background: #7ec6991f; color: var(--success); }
+    .kc { height: 20px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: 3px; border: 1px solid var(--border); background: var(--elevated); font: 12px var(--font-ui); color: var(--muted); }
+    .cb { width: 16px; height: 16px; flex: none; margin: 0; appearance: none; -webkit-appearance: none; border-radius: 4px; border: 1px solid var(--input-border); background: var(--bg); display: inline-grid; place-items: center; cursor: pointer; }
+    .cb::after { content: ""; width: 8px; height: 4px; margin-top: -2px; border: solid #fff; border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg) scale(0); }
+    .cb:checked { background: var(--accent); border-color: var(--accent); }
+    .cb:checked::after { transform: rotate(-45deg) scale(1); }
+    .cb:indeterminate { background: var(--accent); border-color: var(--accent); }
+    .cb:indeterminate::after { width: 8px; height: 0; margin: 0; border-width: 0 0 1.5px; transform: none; }
 
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 9px;
-      padding: 9px 16px; border-radius: 9px; font-weight: 600; font-size: 14.5px; white-space: nowrap;
-      background: var(--blue); color: #050d1e;
-      transition: background .15s, transform .15s, box-shadow .15s, border-color .15s;
-    }
-    .btn:hover { background: #8fb5ff; transform: translateY(-1px); }
-    .btn svg { width: 17px; height: 17px; flex: none; }
-    .btn.big { padding: 15px 26px; font-size: 16.5px; border-radius: 12px; box-shadow: 0 10px 34px -8px color-mix(in oklab, var(--blue) 60%, transparent); }
-    .btn.ghost { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line-2); }
-    .btn.ghost:hover { background: var(--surface); box-shadow: inset 0 0 0 1px var(--subtle); }
-    .btn.sm { padding: 6px 12px; font-size: 13px; border-radius: 7px; }
-    .btn:disabled { opacity: .4; cursor: default; transform: none; }
+    /* Ref chips, the way the graph draws them */
+    .chip { --c: var(--lane-blue); height: 22px; padding: 0 7px; display: inline-flex; align-items: center; gap: 5px; border-radius: 4px; font-size: 12.5px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
+    .chip.head { background: var(--accent); color: #fff; }
+    .chip.remote { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 60%, transparent); }
+    .chip.tag { --c: var(--lane-orange); }
+    .chip.purple { --c: var(--lane-purple); } .chip.green { --c: var(--lane-green); } .chip.orange { --c: var(--lane-orange); }
 
-    /* The page reads as a commit graph: one lane down the left, a node per
-       section, and two side branches that fork off and merge back. */
-    .page { position: relative; max-width: 1240px; margin: 0 auto; padding: 0 24px 0 var(--gutter); }
-    .rail { position: absolute; left: calc(var(--rail) - 1px); top: 170px; bottom: 60px; width: 2px; background: var(--line-2); border-radius: 2px; }
-    .rail::before { content: ""; position: absolute; inset: 0 0 auto; height: var(--y, 0px); background: var(--blue); border-radius: 2px; }
-    .rail::after { content: ""; position: absolute; left: -3px; top: calc(var(--y, 0px) - 4px); width: 8px; height: 8px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 14px 3px color-mix(in oklab, var(--blue) 70%, transparent); }
-    .commit { position: relative; --lane: var(--blue); scroll-margin-top: 40px; }
-    .node {
-      position: absolute; z-index: 1; left: calc(var(--rail) - var(--gutter) - 8px); width: 16px; height: 16px; border-radius: 50%;
-      background: var(--page); border: 2px solid var(--line-2);
-      transition: background .3s, border-color .3s, box-shadow .3s;
-    }
-    .commit.seen > .node { background: var(--lane); border-color: var(--lane); box-shadow: 0 0 0 4px color-mix(in oklab, var(--lane) 22%, var(--page)); }
-    .branch { position: relative; }
-    .branch::before {
-      content: ""; position: absolute; left: calc(var(--rail) - var(--gutter)); top: 34px; bottom: 34px; width: 27px;
-      border: 2px solid var(--lane); border-left: 0; border-radius: 0 14px 14px 0; opacity: .75;
-    }
-    .branch > .joint { position: absolute; z-index: 1; left: calc(var(--rail) - var(--gutter) - 5px); width: 10px; height: 10px; border-radius: 50%; background: var(--lane); }
-    .branch > .joint.out { top: 30px; }
-    .branch > .joint.in { bottom: 30px; }
-    .branch .commit > .node { left: calc(var(--rail) - var(--gutter) + 26px - 8px); }
-    .b-orange { --lane: var(--orange); }
-    .b-green { --lane: var(--green); }
-    .branch .commit { --lane: inherit; }
+    /* Top bar */
+    .top { position: sticky; top: 0; z-index: 50; height: 48px; background: var(--title-bar); border-bottom: 1px solid var(--border); }
+    .top .wrap { height: 100%; display: flex; align-items: center; gap: 6px; }
+    .brand { display: flex; align-items: center; gap: 8px; margin-right: 12px; font-size: 14px; font-weight: 600; }
+    .brand img { width: 22px; height: 22px; }
+    .top nav { display: flex; align-items: center; gap: 2px; }
+    .top nav a { height: 30px; padding: 0 10px; display: flex; align-items: center; border-radius: 4px; font-size: 13.5px; color: var(--muted); }
+    .top nav a:hover { background: var(--hover); color: var(--text); }
+    .top .end { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 
-    section.commit { padding: 84px 0; }
-    section.commit > .node { top: 87px; }
-
-    /* Ref chips, drawn the way the app draws them */
-    .refs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 22px; font: 12.5px/1 var(--mono); color: var(--subtle); }
-    .chip {
-      --c: var(--blue);
-      display: inline-flex; align-items: center; gap: 6px; height: 23px; padding: 0 8px; border-radius: 5px;
-      font: 12px/1 var(--mono); white-space: nowrap; color: var(--c);
-      border: 1px solid color-mix(in oklab, var(--c) 55%, transparent);
-      background: color-mix(in oklab, var(--c) 11%, transparent);
-    }
-    .chip svg { width: 12px; height: 12px; flex: none; }
-    .chip.orange { --c: var(--orange); } .chip.green { --c: var(--green); } .chip.purple { --c: var(--purple); } .chip.pink { --c: var(--pink); }
-    .chip.plain { --c: var(--muted); }
-
-    h1, h2, h3 { font-family: var(--display); color: var(--bright); margin: 0; text-wrap: balance; }
-    h2 { font-size: clamp(36px, 4.6vw, 56px); font-weight: 700; letter-spacing: -0.035em; line-height: 1.02; max-width: 20ch; }
-    h3 { font-size: clamp(25px, 2.8vw, 34px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.08; }
-    .sub { margin: 18px 0 0; max-width: 54ch; color: var(--muted); font-size: 17.5px; text-wrap: pretty; }
-    .sub code, .note code { font-size: .88em; color: var(--fg); background: var(--surface); padding: 2px 6px; border-radius: 5px; }
+    /* Sections: a small muted label, a hairline, a title */
+    section { padding: 64px 0; border-top: 1px solid var(--border); }
+    .label { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 12px; font-weight: 500; color: var(--muted); }
+    h1, h2, h3 { margin: 0; font-weight: 600; text-wrap: balance; }
+    h1 { font-size: clamp(34px, 5vw, 44px); line-height: 1.1; letter-spacing: -0.02em; }
+    h2 { font-size: 24px; line-height: 1.3; letter-spacing: -0.01em; }
+    h3 { font-size: 15px; line-height: 1.4; }
+    .sub { margin-top: 6px; max-width: 64ch; font-size: 15px; color: var(--muted); text-wrap: pretty; }
+    .sub code, .note code { font-size: 12.5px; color: var(--text); background: var(--elevated); padding: 1px 5px; border-radius: 3px; }
 
     /* Hero */
-    .hero { padding: 152px 0 40px; isolation: isolate; }
-    .hero > .node { top: 155px; }
-    .hero::before {
-      content: ""; position: absolute; z-index: -2; inset: -80px -30vw auto -30vw; height: 900px; pointer-events: none;
-      background:
-        radial-gradient(520px 380px at 78% 26%, color-mix(in oklab, var(--blue) 20%, transparent), transparent 70%),
-        radial-gradient(420px 320px at 92% 48%, color-mix(in oklab, var(--green) 11%, transparent), transparent 70%);
-    }
-    h1 { font-size: clamp(54px, 10.4vw, 136px); font-weight: 800; letter-spacing: -0.04em; line-height: .9; }
-    h1 em { font-style: normal; color: var(--blue); display: block; }
-    .lede { margin: 30px 0 34px; max-width: 36ch; font-size: clamp(17px, 1.5vw, 20px); color: var(--muted); text-wrap: pretty; }
-    .cta { display: flex; flex-wrap: wrap; gap: 12px; }
-    .meta { margin: 18px 0 0; font: 12.5px/1.6 var(--mono); color: var(--subtle); }
-    .meta a { color: var(--muted); border-bottom: 1px solid var(--line-2); }
-    .meta a:hover { color: var(--bright); }
+    .hero { padding-top: 56px; padding-bottom: 64px; }
+    .hero .refs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+    .lede { margin: 14px 0 22px; max-width: 52ch; font-size: 16px; line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+    .cta { display: flex; flex-wrap: wrap; gap: 8px; }
+    .meta { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+    .meta a { color: var(--match); }
+    .meta a:hover { text-decoration: underline; }
 
-    /* A graph that draws itself next to the headline */
-    .art { position: absolute; z-index: -1; right: -40px; top: 84px; width: 440px; height: auto; pointer-events: none; -webkit-mask-image: linear-gradient(#000 62%, transparent 96%); mask-image: linear-gradient(#000 62%, transparent 96%); }
-    .art path { fill: none; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.5s cubic-bezier(.6, 0, .2, 1) forwards; animation-delay: calc(var(--d, 0) * 1s + .15s); }
-    .art circle { stroke: var(--page); stroke-width: 4; transform-box: fill-box; transform-origin: center; transform: scale(0); animation: pop .45s cubic-bezier(.3, 1.6, .5, 1) forwards; animation-delay: calc(var(--d, 0) * 1s + .5s); }
-    @keyframes draw { to { stroke-dashoffset: 0; } }
-    @keyframes pop { to { transform: scale(1); } }
-
-    /* The screenshot, with a few things pointed out */
-    .stage { position: relative; margin-top: 72px; perspective: 1800px; }
-    .tilt { position: relative; transform-origin: 50% 0; transform: rotateX(calc(var(--tilt, 0) * 13deg)) scale(calc(1 - var(--tilt, 0) * .04)); will-change: transform; }
-    .stage::before {
-      content: ""; position: absolute; z-index: -1; inset: -6% -4% -4%; pointer-events: none; filter: blur(70px); opacity: .5;
-      background:
-        radial-gradient(40% 55% at 22% 40%, var(--blue), transparent 70%),
-        radial-gradient(34% 50% at 55% 70%, color-mix(in oklab, var(--orange) 55%, transparent), transparent 70%),
-        radial-gradient(36% 55% at 84% 35%, color-mix(in oklab, var(--green) 70%, transparent), transparent 70%);
-    }
-    .shot { border-radius: 12px; overflow: hidden; border: 1px solid var(--line-2); box-shadow: 0 40px 110px -20px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255, 255, 255, .03); background: var(--panel); }
+    .shot { margin-top: 40px; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; background: var(--title-bar); }
+    .shot-scroll { overflow-x: auto; scrollbar-width: thin; scrollbar-color: #dee0e24d transparent; }
+    .shot-inner { position: relative; min-width: 720px; }
     .shot img { width: 100%; }
-    .spot { position: absolute; z-index: 2; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; display: grid; place-items: center; }
-    .spot::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--orange)); box-shadow: 0 0 0 3px color-mix(in oklab, var(--c, var(--orange)) 35%, transparent); }
-    .spot::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; border: 1.5px solid var(--c, var(--orange)); animation: ping 2.6s ease-out infinite; animation-delay: var(--d, 0s); }
-    @keyframes ping { 0% { transform: scale(.5); opacity: .9; } 70%, 100% { transform: scale(1.7); opacity: 0; } }
-    .tip {
-      position: absolute; top: 30px; left: 50%; width: 236px; transform: translate(-50%, 4px); padding: 10px 12px; border-radius: 9px;
-      background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 14px 40px rgba(0, 0, 0, .55);
-      font: 13.5px/1.45 var(--sans); color: var(--fg); text-align: left; opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s;
-    }
-    .spot.l .tip { left: auto; right: -6px; transform: translate(0, 4px); }
-    .spot.up .tip { top: auto; bottom: 30px; }
-    .spot:hover, .spot:focus { z-index: 3; }
-    .spot:hover .tip, .spot:focus .tip { opacity: 1; transform: translate(-50%, 0); }
-    .spot.l:hover .tip, .spot.l:focus .tip { transform: translate(0, 0); }
-    .stage-hint { margin: 16px 0 0; font: 12.5px/1.5 var(--mono); color: var(--subtle); }
-    .stage-hint i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 3px color-mix(in oklab, var(--orange) 30%, transparent); }
+    .mark { position: absolute; z-index: 2; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; box-shadow: 0 0 0 2px var(--bg); }
+    .mark.on, .mark:hover, .mark:focus-visible { background: var(--primary-hover); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); outline: 0; }
+    .tip { position: absolute; z-index: 3; top: 28px; left: 50%; width: 240px; transform: translateX(-50%); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shadow-popover); font-size: 13px; font-weight: 400; line-height: 1.45; color: var(--text); text-align: left; visibility: hidden; pointer-events: none; }
+    .mark.l .tip { left: auto; right: -8px; transform: none; }
+    .mark.r .tip { left: -8px; transform: none; }
+    .mark.up .tip { top: auto; bottom: 28px; }
+    .mark:hover .tip, .mark:focus-visible .tip { visibility: visible; }
+    .callouts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; margin: 18px 0 0; padding: 0; list-style: none; }
+    .callouts li { display: flex; gap: 10px; padding: 8px 0; font-size: 13.5px; color: var(--muted); border-radius: 4px; cursor: default; }
+    .callouts li b { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--elevated); color: var(--text); font-size: 11px; font-weight: 600; }
+    .callouts li.on { color: var(--text); }
+    .callouts li.on b { background: var(--accent); color: #fff; }
+    .swipe { display: none; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 
-    /* Speed, in numbers I can stand behind */
-    h2 em { font-style: normal; color: var(--lane, var(--blue)); }
-    .nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 44px; }
-    .num { --c: var(--blue); position: relative; overflow: hidden; padding: 26px 24px 24px; border-radius: 16px; border: 1px solid var(--line); background: linear-gradient(160deg, color-mix(in oklab, var(--c) 13%, var(--canvas)), var(--canvas) 62%); }
-    .num::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: linear-gradient(90deg, var(--c), transparent 80%); }
-    .num b { display: flex; align-items: baseline; gap: 6px; font: 800 clamp(48px, 6vw, 84px)/.95 var(--display); letter-spacing: -0.05em; color: var(--c); font-variant-numeric: tabular-nums; }
-    .num b small { font-size: .42em; font-weight: 700; letter-spacing: -0.02em; }
-    .num > span { display: block; margin-top: 14px; font-size: 14.5px; color: var(--muted); }
-    .origin { margin: 44px 0 0; font: 500 clamp(20px, 2.3vw, 28px)/1.25 var(--display); letter-spacing: -0.02em; color: var(--subtle); }
-    .origin b { font-weight: 600; color: var(--bright); }
+    /* Facts */
+    .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 24px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .fact { padding: 18px 20px 20px; }
+    .fact + .fact { border-left: 1px solid var(--border); }
+    .fact:first-child { padding-left: 0; }
+    .fact b { display: block; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+    .fact b small { font-size: 15px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+    .fact > span { display: block; margin-top: 4px; font-size: 13.5px; color: var(--muted); }
+    .origin { margin-top: 20px; font-size: 15px; color: var(--muted); }
+    .origin b { font-weight: 500; color: var(--text); }
 
     /* A window to put the live demos in */
-    .win { position: relative; margin-top: 40px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel); box-shadow: 0 30px 80px -24px rgba(0, 0, 0, .7); overflow: hidden; }
-    .win-bar { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
-    .win-bar .where { font-weight: 600; color: var(--bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .win-bar .where span { font: 12.5px var(--mono); color: var(--blue); margin-left: 6px; font-weight: 400; }
-    .win-bar .tools { margin-left: auto; display: flex; gap: 6px; }
-    .tool { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px; color: var(--muted); font-size: 13px; transition: background .15s, color .15s, opacity .15s; }
-    .tool svg { width: 15px; height: 15px; }
-    .tool:hover:not(:disabled) { background: var(--raised); color: var(--bright); }
-    .tool:disabled { opacity: .35; cursor: default; }
-    .tool.nudge { color: var(--bright); background: var(--raised); box-shadow: 0 0 0 1px var(--blue); }
-    .win-foot { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 14px; border-top: 1px solid var(--line); background: var(--canvas); font: 12.5px/1.4 var(--mono); color: var(--subtle); overflow: hidden; }
-    .win-foot .cmd { color: var(--blue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .win-foot .cmd.idle { color: var(--subtle); }
-    .win-foot .said { margin-left: auto; white-space: nowrap; }
+    .win { margin-top: 24px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); overflow: hidden; }
+    .win-head { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; background: var(--title-bar); border-bottom: 1px solid var(--border); font-size: 13px; white-space: nowrap; }
+    .win-head .name { font-weight: 600; font-size: 13.5px; }
+    .win-head .crumb { color: var(--muted); }
+    .win-head .branch { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; }
+    .win-head .end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+    .counts { font-size: 12.5px; display: inline-flex; gap: 5px; }
+    .counts .a { color: var(--added); } .counts .d { color: var(--removed); }
+    .status { height: 28px; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--bg); font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+    .status .cmd { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font: 12px var(--font-code); color: var(--text); }
+    .status .cmd span { overflow: hidden; text-overflow: ellipsis; }
+    .status .cmd.idle { color: var(--placeholder); }
+    .status .end { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 
     /* The graph you can drag around in */
-    .g-head, .g-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 130px 76px; align-items: center; }
-    .g-head { height: 28px; padding: 0 14px; font: 10.5px/1 var(--sans); letter-spacing: .09em; text-transform: uppercase; color: var(--subtle); border-bottom: 1px solid var(--line); }
-    .g-body { position: relative; margin: 6px 0; transition: height .35s cubic-bezier(.3, .8, .3, 1); }
-    .g-body > svg { position: absolute; left: 14px; top: 0; width: 76px; height: 100%; overflow: visible; transition: opacity .16s; }
+    .g-head, .g-row { display: grid; grid-template-columns: 172px 76px minmax(0, 1fr) 128px 76px; align-items: center; column-gap: 8px; padding: 0 12px; }
+    .g-head { height: 32px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--border); }
+    .g-body { position: relative; margin: 4px 0; }
+    .g-body > svg { position: absolute; left: 192px; top: 0; width: 76px; height: 100%; overflow: visible; }
     .g-body > svg path { fill: none; stroke-width: 2; }
-    .g-row { position: absolute; inset: 0 0 auto; height: 38px; padding: 0 14px; font-size: 13.5px; transition: transform .38s cubic-bezier(.3, .8, .3, 1), opacity .3s, background .15s; }
-    .g-row:hover { background: color-mix(in oklab, var(--raised) 60%, transparent); }
-    .g-row.enter, .g-row.leave { opacity: 0; }
-    .g-row.target { background: color-mix(in oklab, var(--blue) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--blue) 45%, transparent); }
-    .g-row.over { background: color-mix(in oklab, var(--blue) 20%, transparent); box-shadow: inset 0 0 0 1.5px var(--blue); }
+    .g-row { position: absolute; inset: 0 0 auto; height: 32px; font-size: 13.5px; }
+    .g-row:hover { background: var(--hover); }
+    .g-row.target { background: var(--accent-soft); }
+    .g-row.over { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+    .g-row .refs { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
     .g-row .g { position: relative; height: 100%; }
-    .dot {
-      position: absolute; top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%;
-      display: grid; place-items: center; font: 700 8px/1 var(--sans); font-style: normal; color: #050d1e;
-      background: var(--c); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px color-mix(in oklab, var(--c) 50%, transparent);
-      transition: left .38s cubic-bezier(.3, .8, .3, 1), background .3s;
-    }
-    .g-row .m { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .g-row .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
-    .g-row .who { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .g-row .h { justify-self: end; font-size: 12px; color: var(--subtle); transition: color .6s; }
-    .g-row .h.new { color: var(--green); transition: none; }
+    .dot { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; display: grid; place-items: center; font: 600 7.5px/1 var(--font-ui); font-style: normal; color: var(--text); background: color-mix(in srgb, var(--c) 30%, var(--bg)); box-shadow: 0 0 0 1.5px var(--c); }
+    .dot.merge { width: 8px; height: 8px; margin: -4px 0 0 -4px; background: var(--c); font-size: 0; box-shadow: none; }
+    .g-row .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .g-row .who, .g-row .when { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .g-row .when { text-align: right; font-size: 12.5px; }
     .chip[data-drag] { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
-    .chip[data-drag]:hover { background: color-mix(in oklab, var(--c) 22%, transparent); }
-    .chip[data-drag].hint { animation: wiggle 2.8s ease-in-out infinite; }
-    .chip.lifted { opacity: .35; }
-    .chip.ghost { position: fixed; z-index: 100; pointer-events: none; cursor: grabbing; background: color-mix(in oklab, var(--c) 30%, var(--panel)); box-shadow: 0 10px 30px rgba(0, 0, 0, .6); transform: rotate(-3deg) scale(1.06); }
-    @keyframes wiggle { 0%, 72%, 100% { transform: none; } 78% { transform: translateY(-3px) rotate(-2deg); } 86% { transform: translateY(1px) rotate(1.5deg); } 93% { transform: translateY(-1px); } }
-    .menu { position: absolute; z-index: 5; left: 96px; min-width: 264px; padding: 5px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 18px 50px rgba(0, 0, 0, .6); }
-    .menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 13.5px; text-align: left; }
-    .menu button:hover, .menu button:focus-visible { background: var(--hover); color: var(--bright); outline: 0; }
-    .menu svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
-    .try-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 18px; font-size: 14.5px; color: var(--muted); }
-    .try-row .or { color: var(--subtle); }
+    .chip[data-drag]:hover { background: color-mix(in srgb, var(--c) 26%, transparent); }
+    .chip.lifted { opacity: .4; }
+    .chip.ghost { position: fixed; z-index: 100; pointer-events: none; cursor: grabbing; background: color-mix(in srgb, var(--c) 30%, var(--popover)); box-shadow: var(--shadow-popover); }
+    .menu { position: absolute; z-index: 5; left: 200px; min-width: 280px; padding: 4px; border-radius: 6px; border: 1px solid var(--border); background: var(--popover); box-shadow: 0 10px 30px rgb(0 0 0 / .45); }
+    .menu .mlab { padding: 6px 8px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+    .menu button { width: 100%; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; font-size: 13.5px; text-align: left; }
+    .menu button:hover, .menu button:focus-visible { background: var(--selected); outline: 0; }
+    .menu .i { color: var(--muted); }
+    .try-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 14px; font-size: 13.5px; color: var(--muted); }
 
-    /* Two smaller demos, side by side */
-    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 56px 40px; }
-    .pair .sub { font-size: 16.5px; margin-top: 14px; }
-    .pair .win { margin-top: 30px; }
+    /* Two smaller demos */
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px 32px; }
+    .pair .win { margin-top: 18px; }
 
-    .diff { padding: 6px 0; font: 12.5px/1.5 var(--mono); overflow-x: auto; }
-    .hunk { padding: 3px 14px; color: var(--subtle); background: var(--surface); white-space: nowrap; }
-    .ln { display: grid; grid-template-columns: 30px 16px 1fr; align-items: center; width: 100%; min-height: 23px; padding: 0 14px 0 8px; text-align: left; white-space: pre; border-left: 2px solid transparent; }
-    .ln code { color: var(--fg); }
-    .ln .sg { font-weight: 400; color: var(--subtle); }
-    .ln .k { font-weight: 400; color: #f0896a; }
-    .ln .n { font-weight: 400; color: var(--orange); }
-    .ln.add { background: var(--add-bg); } .ln.add .sg { color: var(--green); }
-    .ln.del { background: var(--del-bg); } .ln.del .sg { color: var(--pink); }
-    button.ln:hover { filter: brightness(1.25); }
-    .box { justify-self: center; width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--subtle); display: grid; place-items: center; transition: background .12s, border-color .12s; }
-    .box::after { content: ""; width: 7px; height: 4px; margin-top: -2px; border: solid #050d1e; border-width: 0 0 2px 2px; transform: rotate(-45deg) scale(0); transition: transform .12s; }
-    .ln[aria-pressed="true"] { border-left-color: var(--blue); background: color-mix(in oklab, var(--blue) 17%, var(--panel)); }
-    .ln[aria-pressed="true"] .box { background: var(--blue); border-color: var(--blue); }
-    .ln[aria-pressed="true"] .box::after { transform: rotate(-45deg) scale(1); }
-    .ln.gone { animation: gone .3s forwards; }
-    @keyframes gone { to { opacity: 0; min-height: 0; height: 0; } }
-    .stats { font: 12px var(--mono); margin-left: 4px; }
-    .stats .a { color: var(--green); } .stats .d { color: var(--pink); margin-left: 6px; }
+    .diff { padding: 0 0 6px; font: 12px/20px var(--font-code); overflow-x: auto; }
+    .hunk { height: 22px; display: flex; align-items: center; padding: 0 10px; background: var(--title-bar); border-bottom: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+    .ln { display: grid; grid-template-columns: 24px 30px 30px 16px auto; align-items: center; width: 100%; min-width: max-content; height: 20px; padding: 0 12px 0 0; text-align: left; white-space: pre; font: inherit; }
+    .ln .n { text-align: right; padding-right: 6px; color: var(--line-number); }
+    .ln .sg { color: var(--placeholder); }
+    .ln .box { justify-self: center; pointer-events: none; width: 14px; height: 14px; }
+    .ln.add { background: var(--added-bg); } .ln.add .sg { color: var(--added); }
+    .ln.del { background: var(--removed-bg); } .ln.del .sg { color: var(--removed); }
+    button.ln:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
+    button.ln.add:hover { background: #7ec6992b; } button.ln.del:hover { background: #e06c752b; }
+    .ln[aria-pressed="true"] { background: var(--picked-bg); box-shadow: inset 2px 0 var(--accent); }
+    .k { color: var(--syn-keyword); } .f { color: var(--syn-function); } .ty { color: var(--syn-type); } .s { color: var(--syn-string); } .nu { color: var(--syn-number); } .c { color: var(--syn-comment); font-style: italic; } .pu { color: var(--syn-punct); }
+    .ln.gone { visibility: hidden; }
 
     /* Conflicts */
-    .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); font: 12.5px/1.5 var(--mono); }
-    .side { --c: var(--blue); min-width: 0; }
-    .side.theirs { --c: var(--purple); border-left: 1px solid var(--line); }
-    .side-name { display: flex; gap: 8px; align-items: baseline; padding: 7px 12px; font: 10.5px/1 var(--sans); letter-spacing: .09em; color: var(--c); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
-    .side-name span { font: 11.5px var(--mono); letter-spacing: 0; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; }
-    .ctx { padding: 2px 12px 2px 36px; color: var(--subtle); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
-    .pick { display: flex; align-items: center; gap: 9px; padding: 2px 12px; white-space: pre; cursor: pointer; overflow: hidden; border-left: 2px solid transparent; color: var(--subtle); transition: background .12s, color .12s; }
-    .pick:hover { color: var(--fg); }
-    .pick input { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--c); cursor: pointer; }
-    .pick.all { font-family: var(--sans); font-size: 12.5px; padding-block: 5px; color: var(--fg); background: color-mix(in oklab, var(--c) 16%, transparent); border-left-color: var(--c); }
-    .pick:has(input:checked):not(.all) { color: var(--bright); background: color-mix(in oklab, var(--c) 12%, transparent); border-left-color: var(--c); }
-    .result-name { display: flex; align-items: center; gap: 8px; padding: 7px 12px; font: 10.5px/1 var(--sans); letter-spacing: .09em; color: var(--green); border-block: 1px solid var(--line); }
-    .result-name span { font: 11.5px var(--mono); letter-spacing: 0; color: var(--subtle); }
-    .result { padding: 6px 0; min-height: 132px; font: 12.5px/1.5 var(--mono); }
-    .result div { padding: 2px 12px 2px 36px; white-space: pre; overflow: hidden; text-overflow: ellipsis; border-left: 2px solid transparent; }
-    .result .c { color: var(--subtle); }
-    .result .o { color: var(--bright); border-left-color: var(--blue); background: color-mix(in oklab, var(--blue) 12%, transparent); }
-    .result .t { color: var(--bright); border-left-color: var(--purple); background: color-mix(in oklab, var(--purple) 12%, transparent); }
-    .result .undecided { margin: 2px 12px 2px 36px; padding: 10px 12px; border-radius: 6px; color: var(--orange); font-family: var(--sans); white-space: normal; background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in oklab, var(--orange) 9%, transparent) 6px 12px); }
-    .state { display: inline-flex; align-items: center; gap: 7px; color: var(--orange); }
-    .state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-    .state.ok { color: var(--green); }
+    .cf { margin: 12px; border: 1px solid var(--accent); border-radius: 6px; overflow: hidden; }
+    .cf.done { border-color: var(--border-strong); }
+    .cf-head { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; font-size: 13.5px; }
+    .cf-head .state { color: var(--warning); }
+    .cf-head .state.ok { color: var(--muted); }
+    .cf-head .end { margin-left: auto; display: flex; gap: 2px; }
+    .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--border); }
+    .side { --c: var(--match); min-width: 0; background: var(--recessed); }
+    .side.theirs { --c: var(--renamed); border-left: 1px solid var(--border); }
+    .side-name { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 13px; color: var(--c); white-space: nowrap; overflow: hidden; }
+    .side-name .n { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+    .pick { display: flex; align-items: center; gap: 10px; height: 22px; padding: 0 10px; font: 12px/22px var(--font-code); white-space: pre; overflow: hidden; color: var(--muted); cursor: pointer; }
+    .pick span { overflow: hidden; text-overflow: ellipsis; }
+    .pick:hover { color: var(--text); }
+    .pick:has(.cb:checked) { color: var(--text); background: color-mix(in srgb, var(--c) 10%, transparent); }
+    .code-ctx { padding: 4px 0; font: 12px/20px var(--font-code); }
+    .code-ctx div, .result div { display: grid; grid-template-columns: 34px auto; white-space: pre; color: var(--muted); }
+    .code-ctx i, .result i { font-style: normal; text-align: right; padding-right: 10px; color: var(--line-number); }
+    .result-head { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--title-bar); font-size: 13px; }
+    .result-head span { color: var(--muted); font-size: 12.5px; }
+    .result { padding: 6px 0; min-height: 130px; font: 12px/20px var(--font-code); }
+    .result div { color: var(--text); }
+    .result .o { background: color-mix(in srgb, var(--match) 10%, transparent); box-shadow: inset 2px 0 var(--match); }
+    .result .t { background: color-mix(in srgb, var(--renamed) 10%, transparent); box-shadow: inset 2px 0 var(--renamed); }
+    .result .undecided { display: block; margin: 2px 12px 2px 34px; padding: 8px 10px; border-radius: 4px; font: 13px var(--font-ui); white-space: normal; color: var(--warning); background: #e5c07b14; border: 1px solid #e5c07b40; }
 
     /* Screenshots */
-    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 36px; }
-    .tab { height: 36px; padding: 0 14px; border-radius: 8px; font-size: 14.5px; font-weight: 500; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); transition: background .15s, color .15s, box-shadow .15s; }
-    .tab:hover { color: var(--bright); box-shadow: inset 0 0 0 1px var(--line-2); }
-    .tab[aria-selected="true"] { background: var(--raised); color: var(--bright); box-shadow: inset 0 0 0 1px var(--line-2); }
-    .cap { margin: 14px 0 22px; min-height: 1.6em; color: var(--muted); font-size: 15.5px; }
-    .frame { position: relative; aspect-ratio: 1568 / 731; }
-    .frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; opacity: 0; transition: opacity .3s; }
-    .frame img.on { opacity: 1; }
+    .seg { display: inline-flex; gap: 2px; height: 32px; padding: 3px; margin-top: 20px; border-radius: 5px; border: 1px solid var(--border); background: var(--bg); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+    .seg::-webkit-scrollbar { display: none; }
+    .seg button { height: 100%; padding: 0 12px; border-radius: 3px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+    .seg button:hover { color: var(--text); }
+    .seg button[aria-selected="true"] { background: var(--selected); color: var(--text); }
+    .cap { margin: 12px 0 0; min-height: 1.5em; font-size: 14px; color: var(--muted); }
+    .frame { position: relative; aspect-ratio: 2000 / 1251; margin-top: 16px; }
+    .frame img { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden; }
+    .frame img.on { visibility: visible; }
 
-    /* The rest */
-    .rest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 48px; border-top: 1px solid var(--line); }
-    .rest li { list-style: none; padding: 26px 28px 28px 0; border-bottom: 1px solid var(--line); }
-    .rest li:not(:nth-child(3n + 1)) { padding-left: 28px; border-left: 1px solid var(--line); }
-    .rest { padding: 0; }
-    .rest .k { display: block; margin-bottom: 12px; font: 12px/1 var(--mono); color: var(--c, var(--blue)); }
-    .rest h4 { margin: 0 0 4px; font: 600 17px/1.3 var(--sans); letter-spacing: -0.01em; color: var(--bright); }
-    .rest p { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--muted); }
-
-    .marquee { margin-top: 36px; display: grid; gap: 10px; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); }
-    .belt { display: flex; width: max-content; animation: belt 46s linear infinite; }
-    .belt.back { animation-direction: reverse; animation-duration: 54s; }
-    .marquee:hover .belt { animation-play-state: paused; }
-    .belt > div { display: flex; gap: 10px; padding-right: 10px; }
-    .belt .chip { height: 34px; padding: 0 14px; border-radius: 8px; font-size: 13px; }
-    @keyframes belt { to { transform: translateX(-50%); } }
+    /* Everything else */
+    .rest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 24px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
+    .rest li { padding: 18px 24px 20px 0; border-bottom: 1px solid var(--border); }
+    .rest li:not(:nth-child(3n + 1)) { padding-left: 24px; border-left: 1px solid var(--border); }
+    .rest .key { display: block; margin-bottom: 8px; font: 12px var(--font-code); color: var(--muted); }
+    .rest h3 { margin-bottom: 2px; }
+    .rest p { font-size: 13.5px; color: var(--muted); }
+    .more { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 20px; }
+    .more .label { width: 100%; margin: 0 0 2px; }
 
     /* What you want, and the git it runs */
     .say { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
-    .say-list { display: grid; align-content: start; gap: 4px; padding: 16px 12px; border-right: 1px solid var(--line); }
-    .say-label { display: block; margin: 0 0 10px; padding: 0 10px; font: 10.5px/1 var(--sans); letter-spacing: .09em; color: var(--subtle); }
-    .want { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 10px; border-radius: 8px; text-align: left; font-size: 15px; color: var(--muted); transition: background .15s, color .15s; }
-    .want::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--line-2); transition: background .15s, box-shadow .15s; }
-    .want:hover { background: var(--surface); color: var(--bright); }
-    .want[aria-pressed="true"] { background: var(--raised); color: var(--bright); }
-    .want[aria-pressed="true"]::before { background: var(--green); box-shadow: 0 0 0 4px color-mix(in oklab, var(--green) 22%, transparent); }
-    .say-out { display: flex; flex-direction: column; min-height: 268px; padding: 16px 20px 20px; background: var(--canvas); }
-    .say-out .say-label { padding: 0; }
-    .say-cmd { margin: 8px 0 0; font: 15px/1.6 var(--mono); color: var(--bright); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 4.8em; }
-    .say-cmd::before { content: "$ "; color: var(--green); }
-    .say-cmd::after { content: ""; display: inline-block; width: 8px; height: 1.05em; margin-left: 3px; vertical-align: -3px; background: var(--green); animation: caret 1.1s steps(1) infinite; }
-    @keyframes caret { 50% { opacity: 0; } }
-    .say-means { margin: auto 0 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 15px; line-height: 1.55; color: var(--muted); text-wrap: pretty; }
-    .say-note { margin: 18px 0 0; font-size: 14.5px; color: var(--subtle); }
+    .say-list { display: grid; align-content: start; gap: 2px; padding: 8px; border-right: 1px solid var(--border); background: var(--sidebar); }
+    .say-list .label { padding: 6px 8px 4px; margin: 0; }
+    .want { width: 100%; min-height: 30px; display: flex; align-items: center; padding: 4px 10px; border-radius: 4px; text-align: left; font-size: 13.5px; }
+    .want:hover { background: var(--hover); }
+    .want[aria-pressed="true"] { background: var(--selected); }
+    .say-out { display: flex; flex-direction: column; min-height: 236px; padding: 14px 16px 16px; }
+    .say-out .label { margin: 0; }
+    .say-cmd { margin: 8px 0 0; padding: 10px 12px; min-height: 4.6em; border: 1px solid var(--border); border-radius: 6px; background: var(--recessed); font: 13px/1.6 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .say-cmd::before { content: "$ "; color: var(--placeholder); }
+    .say-means { margin-top: auto; padding-top: 14px; font-size: 14px; color: var(--muted); text-wrap: pretty; }
+    .say-note { margin-top: 12px; font-size: 13.5px; color: var(--muted); }
 
     /* Download */
-    .dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 44px; }
-    .os { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 24px; border-radius: 14px; border: 1px solid var(--line); background: var(--canvas); transition: border-color .2s, background .2s; }
-    .os:hover { border-color: var(--line-2); }
-    .os.you { border-color: color-mix(in oklab, var(--blue) 60%, transparent); background: linear-gradient(color-mix(in oklab, var(--blue) 9%, var(--canvas)), var(--canvas)); }
-    .os .yours { position: absolute; top: 22px; right: 22px; display: none; }
+    .dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 24px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .os { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 18px 20px 20px; }
+    .os + .os { border-left: 1px solid var(--border); }
+    .os.you { background: var(--sidebar); box-shadow: inset 0 2px var(--accent); }
+    .os .yours { position: absolute; top: 18px; right: 18px; display: none; }
     .os.you .yours { display: inline-flex; }
-    .os h3 { font-size: 26px; }
-    .os p { margin: 0 0 16px; font-size: 14.5px; color: var(--muted); }
+    .os p { margin-bottom: 14px; font-size: 13.5px; color: var(--muted); }
     .os .btn { align-self: flex-start; }
-    .os.you .btn { background: var(--blue); color: #050d1e; box-shadow: none; }
-    .os.you .btn:hover { background: #8fb5ff; }
-    .os .alts { margin-top: 12px; font: 12.5px/1.6 var(--mono); color: var(--subtle); min-height: 1.6em; }
-    .os .alts a { color: var(--muted); border-bottom: 1px solid var(--line-2); margin-right: 12px; }
-    .os .alts a:hover { color: var(--bright); }
-    .note { margin: 26px 0 0; max-width: 70ch; font-size: 14.5px; color: var(--subtle); }
+    .os .alts { margin-top: 10px; min-height: 1.5em; font-size: 12.5px; color: var(--muted); }
+    .os .alts a { color: var(--match); margin-right: 12px; }
+    .os .alts a:hover, .note a:hover { text-decoration: underline; }
+    .note { margin-top: 16px; max-width: 76ch; font-size: 13.5px; color: var(--muted); }
+    .note a { color: var(--match); }
 
-    footer.commit { padding: 44px 0 60px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; font-size: 14px; color: var(--subtle); border-top: 1px solid var(--line); }
-    footer.commit > .node { top: 48px; }
-    footer .links { margin-left: auto; display: flex; gap: 22px; color: var(--muted); }
-    footer .links a:hover { color: var(--bright); }
+    footer { border-top: 1px solid var(--border); background: var(--title-bar); }
+    footer .wrap { min-height: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding-block: 12px; font-size: 12.5px; color: var(--muted); }
+    footer .links { margin-left: auto; display: flex; gap: 16px; }
+    footer a:hover { color: var(--text); }
 
-    /* Things rise into place as they scroll in. Only when the script is running. */
-    .js .rv { opacity: 0; transform: translateY(20px); transition: opacity .7s cubic-bezier(.2, .7, .2, 1), transform .7s cubic-bezier(.2, .7, .2, 1); transition-delay: var(--rd, 0s); }
-    .js .rv.in { opacity: 1; transform: none; }
-
-    @media (max-width: 1080px) {
-      .art { opacity: .5; right: -120px; }
+    @media (max-width: 960px) {
       .pair { grid-template-columns: minmax(0, 1fr); }
+      .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .fact:nth-child(3) { border-left: 0; padding-left: 0; }
+      .fact:nth-child(n + 3) { border-top: 1px solid var(--border); }
       .rest { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rest li:not(:nth-child(3n + 1)) { padding-left: 0; border-left: 0; }
-      .rest li:nth-child(even) { padding-left: 28px; border-left: 1px solid var(--line); }
+      .rest li:nth-child(even) { padding-left: 24px; border-left: 1px solid var(--border); }
+      .callouts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    @media (max-width: 860px) {
-      :root { --gutter: 20px; }
-      .page { padding-right: 20px; }
-      .rail, .node, .joint, .branch::before { display: none; }
-      .nav-inner { padding-inline: 20px; }
-      .nav-links a:not(.btn) { display: none; }
-      .hero { padding-top: 116px; }
-      .art { top: 30px; right: -250px; opacity: .22; }
-      section.commit { padding: 68px 0; }
-      .stage { margin-top: 48px; }
-      .spot, .stage-hint i { display: none; }
-      .stage-hint { font-size: 0; }
-      .stage-hint::after { content: "Swipe the screenshot to look around."; font-size: 12.5px; }
-      .hero .shot { overflow-x: auto; scrollbar-width: none; }
-      .hero .shot img { width: 860px; max-width: none; }
-      .dl { grid-template-columns: 1fr; }
+    @media (max-width: 720px) {
+      .wrap { padding: 0 16px; }
+      .top nav { display: none; }
+      section { padding: 48px 0; }
+      .hero { padding-top: 36px; padding-bottom: 48px; }
+      .swipe { display: block; }
+      .callouts { grid-template-columns: minmax(0, 1fr); }
+      .g-head, .g-row { grid-template-columns: 120px 64px minmax(0, 1fr); }
+      .g-head span:nth-child(n + 4), .g-row .who, .g-row .when { display: none; }
+      .g-body > svg { left: 140px; }
+      .menu { left: 12px; right: 12px; min-width: 0; }
       .say { grid-template-columns: minmax(0, 1fr); }
-      .say-list { border-right: 0; border-bottom: 1px solid var(--line); }
-      .say-out { min-height: 230px; }
-      .say-cmd { min-height: 8em; }
-      .g-head, .g-row { grid-template-columns: 64px minmax(0, 1fr) 64px; }
-      .g-head span:nth-child(3), .g-row .who { display: none; }
+      .say-list { border-right: 0; border-bottom: 1px solid var(--border); }
+      .dl { grid-template-columns: minmax(0, 1fr); }
+      .os + .os { border-left: 0; border-top: 1px solid var(--border); }
       footer .links { margin-left: 0; }
     }
-    @media (max-width: 560px) {
-      .rest { grid-template-columns: 1fr; }
-      .rest li:nth-child(n) { padding: 22px 0; border-left: 0; }
-      .sides { grid-template-columns: 1fr; }
-      .side.theirs { border-left: 0; border-top: 1px solid var(--line); }
-      .tool span { display: none; }
-      .btn.big { width: 100%; }
-      .frame { aspect-ratio: 4 / 3; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      *, *::before, *::after { animation-duration: .01s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; }
-      .js .rv { opacity: 1; transform: none; }
-      .belt { animation: none; flex-wrap: wrap; width: auto; }
-      .belt > div + div { display: none; }
-      .belt > div { flex-wrap: wrap; }
+    @media (max-width: 520px) {
+      .rest { grid-template-columns: minmax(0, 1fr); }
+      .rest li:nth-child(n) { padding: 16px 0; border-left: 0; }
+      .facts { grid-template-columns: minmax(0, 1fr); }
+      .fact:nth-child(n) { border-left: 0; padding-left: 0; }
+      .fact + .fact { border-top: 1px solid var(--border); }
+      .sides { grid-template-columns: minmax(0, 1fr); }
+      .side.theirs { border-left: 0; border-top: 1px solid var(--border); }
+      .cta .btn { flex: 1 1 auto; }
     }
   </style>
 </head>
 <body>
-  <nav class="nav" id="nav">
-    <div class="nav-inner">
-      <a class="brand" href="#top"><img src="app-icon.png" alt="" width="30" height="30" />gitnoob</a>
-      <div class="nav-links">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol>
+    <symbol id="i-rebase" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v6"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></symbol>
+  </svg>
+
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="app-icon.png" alt="" width="22" height="22" />gitnoob</a>
+      <nav aria-label="Sections">
         <a href="#try">Try it</a>
         <a href="#look">Screenshots</a>
         <a href="#rest">Features</a>
-        <a href="https://github.com/AVMG20/gitnoob">GitHub</a>
-        <a class="btn" data-dl href="https://github.com/AVMG20/gitnoob/releases/latest">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"/></svg>
-          Download
-        </a>
+        <a href="#download">Download</a>
+      </nav>
+      <div class="end">
+        <a class="icon-btn" href="https://github.com/AVMG20/gitnoob" aria-label="gitnoob on GitHub" title="GitHub"><svg class="i"><use href="#i-github"/></svg></a>
+        <a class="btn primary sm" data-dl href="https://github.com/AVMG20/gitnoob/releases/latest"><svg class="i s14"><use href="#i-download"/></svg>Download</a>
       </div>
     </div>
-  </nav>
+  </header>
 
-  <div class="page" id="top">
-    <div class="rail" aria-hidden="true"></div>
-
-    <header class="commit hero seen">
-      <span class="node" aria-hidden="true"></span>
-      <svg class="art" viewBox="0 0 440 600" aria-hidden="true">
-        <path pathLength="1" d="M230 0V600" stroke="#6d9ffe" style="--d:0" />
-        <path pathLength="1" d="M230 440H296Q310 440 310 426V174Q310 160 296 160H230" stroke="#f2af48" style="--d:.25" />
-        <path pathLength="1" d="M310 340H376Q390 340 390 326V0" stroke="#5ac576" style="--d:.5" />
-        <path pathLength="1" d="M230 540H164Q150 540 150 526V294Q150 280 164 280H230" stroke="#b08af0" style="--d:.4" />
-        <path pathLength="1" d="M150 460H84Q70 460 70 446V96" stroke="#ef7685" style="--d:.65" />
-        <g fill="#6d9ffe"><circle cx="230" cy="70" r="10" style="--d:.1" /><circle cx="230" cy="160" r="10" style="--d:.2" /><circle cx="230" cy="280" r="10" style="--d:.3" /><circle cx="230" cy="440" r="10" style="--d:.4" /><circle cx="230" cy="540" r="10" style="--d:.5" /></g>
-        <g fill="#f2af48"><circle cx="310" cy="250" r="10" style="--d:.5" /><circle cx="310" cy="340" r="10" style="--d:.6" /></g>
-        <g fill="#5ac576"><circle cx="390" cy="110" r="10" style="--d:.9" /><circle cx="390" cy="230" r="10" style="--d:.8" /></g>
-        <g fill="#b08af0"><circle cx="150" cy="370" r="10" style="--d:.7" /><circle cx="150" cy="460" r="10" style="--d:.6" /></g>
-        <g fill="#ef7685"><circle cx="70" cy="96" r="10" style="--d:1.1" /><circle cx="70" cy="210" r="10" style="--d:1" /><circle cx="70" cy="350" r="10" style="--d:.9" /></g>
-      </svg>
-
+  <main id="top">
+    <div class="wrap hero">
       <p class="refs">
-        <span class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>main</span>
-        <a class="chip orange" data-version hidden href="https://github.com/AVMG20/gitnoob/releases/latest"></a>
-        <span class="chip plain">GPL-3.0</span>
+        <span class="chip head"><svg class="i s12"><use href="#i-check"/></svg>main</span>
+        <a class="chip tag" data-version hidden href="https://github.com/AVMG20/gitnoob/releases/latest"></a>
+        <span class="pill">GPL-3.0</span>
       </p>
-      <h1>Git for <em>noobs.</em></h1>
-      <p class="lede">Merge, rebase and undo by dragging and clicking, and see the git command behind every click. Blazing fast, free and open source.</p>
+      <h1>Git for noobs.</h1>
+      <p class="lede">Merge, rebase and undo by dragging and clicking, and see the git command behind every click. A native app written in Rust, free and open source.</p>
       <div class="cta">
-        <a class="btn big" data-dl href="https://github.com/AVMG20/gitnoob/releases/latest">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"/></svg>
-          <span>Download<span data-os></span></span>
-        </a>
-        <a class="btn big ghost" href="https://github.com/AVMG20/gitnoob">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
-          Read the source
-        </a>
+        <a class="btn primary big" data-dl href="https://github.com/AVMG20/gitnoob/releases/latest"><svg class="i"><use href="#i-download"/></svg><span>Download<span data-os></span></span></a>
+        <a class="btn outline big" href="https://github.com/AVMG20/gitnoob"><svg class="i"><use href="#i-github"/></svg>Read the source</a>
       </div>
       <p class="meta">macOS · Windows · Linux · <a href="https://github.com/AVMG20/gitnoob/releases/latest">all downloads</a></p>
 
-      <div class="stage rv">
-        <div class="tilt">
-        <div class="shot">
-          <img src="docs/screenshots/main-window.png?v=2" alt="The gitnoob window: branches and remotes on the left, the commit graph in the middle, staged and unstaged changes on the right" width="1680" height="1040" fetchpriority="high" />
+      <div class="shot">
+        <div class="shot-scroll">
+          <div class="shot-inner">
+            <img src="docs/screenshots/main-window.png?v=3" alt="The gitnoob window: branches and remotes on the left, the commit graph in the middle, unstaged and staged changes on the right, the last git command in the status bar" width="2000" height="1251" fetchpriority="high" />
+            <button class="mark r" data-mark="1" style="left:8.6%;top:24.4%" aria-label="1: the sidebar"><span>1</span><span class="tip">Branches, remotes, tags, stashes and pull requests, with one filter box over all of them.</span></button>
+            <button class="mark" data-mark="2" style="left:31.6%;top:36.4%" aria-label="2: the graph"><span>2</span><span class="tip">A commit graph with real lanes. Drag a branch onto another to merge or rebase it.</span></button>
+            <button class="mark" data-mark="3" style="left:87.9%;top:4.6%" aria-label="3: undo"><span>3</span><span class="tip">Undo and redo for most operations, and a history of what you did.</span></button>
+            <button class="mark l" data-mark="4" style="left:98%;top:4.6%" aria-label="4: profiles"><span>4</span><span class="tip">Profiles switch your commit identity, forge token and SSH key together.</span></button>
+            <button class="mark l" data-mark="5" style="left:89%;top:15.6%" aria-label="5: staging"><span>5</span><span class="tip">Stage by file, by hunk, or one line at a time.</span></button>
+            <button class="mark l up" data-mark="6" style="left:96%;top:88.6%" aria-label="6: the commit box"><span>6</span><span class="tip">Write the message, amend the last commit, or stash. With an OpenRouter key it can draft the message for you.</span></button>
+            <button class="mark l up" data-mark="7" style="left:74.4%;top:98.4%" aria-label="7: the command log"><span>7</span><span class="tip">Every action logs the git command it ran. Click it for the whole log, and type your own there too.</span></button>
+          </div>
         </div>
-        <button class="spot" style="left:7.7%;top:20%;--c:var(--green)" aria-label="About the sidebar"><span class="tip">Branches, remotes, pull requests, tags and stashes, with one filter box over all of them.</span></button>
-        <button class="spot" style="left:25.9%;top:20.6%;--d:.5s" aria-label="About the graph"><span class="tip">A commit graph with real lanes. Drag a branch onto another to merge or rebase it.</span></button>
-        <button class="spot" style="left:84.6%;top:6.1%;--c:var(--blue);--d:1s" aria-label="About undo"><span class="tip">Undo and redo for most operations.</span></button>
-        <button class="spot l" style="left:98.7%;top:6.1%;--c:var(--purple);--d:1.4s" aria-label="About profiles"><span class="tip">Profiles switch your commit identity, forge token and SSH key together.</span></button>
-        <button class="spot l" style="left:88.7%;top:16.4%;--c:var(--green);--d:.8s" aria-label="About staging"><span class="tip">Stage by file, by hunk, or one line at a time.</span></button>
-        <button class="spot l up" style="left:93.5%;top:82%;--c:var(--purple);--d:1.8s" aria-label="About AI commit messages"><span class="tip">Optional AI commit messages through OpenRouter. Off unless you add a key.</span></button>
-        <button class="spot up" style="left:15%;top:98.8%;--c:var(--blue);--d:.3s" aria-label="About the command log"><span class="tip">Every action logs the git command it ran. You can type your own here too.</span></button>
-        </div>
-        <p class="stage-hint"><i></i>Hover the dots.</p>
       </div>
-    </header>
-
-    <section class="commit speed" id="speed">
-      <span class="node" aria-hidden="true"></span>
-      <p class="refs rv"><span class="chip">perf</span></p>
-      <h2 class="rv">Rust inside. <em>No Electron.</em></h2>
-      <div class="nums rv">
-        <div class="num"><b><span data-size="_x64-setup\.exe$">7</span><small>MB</small></b><span>The whole Windows installer</span></div>
-        <div class="num" style="--c:var(--orange)"><b>0</b><span>Electron, anywhere</span></div>
-        <div class="num" style="--c:var(--green)"><b>Rust</b><span>Core, on libgit2</span></div>
-        <div class="num" style="--c:var(--purple)"><b><small>$</small>0</b><span>No seats, no subscription</span></div>
-      </div>
-      <p class="origin rv">I paid for a git GUI for five years. <b>Then I built a faster one.</b></p>
-    </section>
-
-    <div class="branch b-orange">
-      <i class="joint out" aria-hidden="true"></i><i class="joint in" aria-hidden="true"></i>
-
-      <section class="commit" id="try">
-        <span class="node" aria-hidden="true"></span>
-        <p class="refs rv"><span class="chip orange">feature/drag-and-drop</span> live demo</p>
-        <h2 class="rv">Drag. Drop. <em>Merged.</em></h2>
-        <p class="sub rv">Every action shows the git command it ran. Undo takes it back.</p>
-
-        <div class="win rv" id="graph">
-          <div class="win-bar">
-            <span class="where">xeno-engine <span>main</span></span>
-            <div class="tools">
-              <button class="tool" data-undo disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span>Undo</span></button>
-              <button class="tool" data-redo disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg><span>Redo</span></button>
-            </div>
-          </div>
-          <div class="g-head"><span>Graph</span><span>Commit message</span><span>Author</span><span style="justify-self:end">Hash</span></div>
-          <div class="g-body"><svg aria-hidden="true"></svg></div>
-          <div class="win-foot"><span class="cmd idle" data-cmd>Nothing run yet.</span><span class="said" data-said></span></div>
-        </div>
-        <div class="try-row rv">
-          <span data-hint>Drag <span class="chip orange">feature/sprites</span> onto <span class="chip">main</span></span>
-          <span class="or">or skip the dragging:</span>
-          <button class="btn sm ghost" data-do="merge">Merge</button>
-          <button class="btn sm ghost" data-do="rebase">Rebase</button>
-        </div>
-      </section>
-
-      <section class="commit">
-        <span class="node" aria-hidden="true"></span>
-        <div class="pair">
-          <div>
-            <p class="refs rv"><span class="chip orange">feature/line-staging</span></p>
-            <h3 class="rv">Stage the line, not the file.</h3>
-            <p class="sub rv">Click the lines you want. Commit.</p>
-            <div class="win rv" id="stage">
-              <div class="win-bar">
-                <span class="where" style="font:12.5px var(--mono);font-weight:400">src/audio/mixer.ts</span>
-                <span class="stats"><span class="a">+7</span><span class="d">−1</span></span>
-                <div class="tools"><button class="tool" data-all>Stage all</button></div>
-              </div>
-              <div class="diff" data-lines></div>
-              <div class="win-foot"><span data-count>0 of 8 lines staged</span><span class="said"><button class="btn sm" data-commit disabled>Commit</button></span></div>
-            </div>
-          </div>
-          <div>
-            <p class="refs rv"><span class="chip purple">fix/merge-conflicts</span></p>
-            <h3 class="rv">Conflicts are checkboxes.</h3>
-            <p class="sub rv">Tick ours, theirs, or a bit of both.</p>
-            <div class="win rv" id="conflict">
-              <div class="win-bar">
-                <span class="where" style="font:12.5px var(--mono);font-weight:400">game/damage.ts</span>
-                <div class="tools"><span class="state" data-state>1 conflict left</span></div>
-              </div>
-              <div class="sides">
-                <div class="side ours">
-                  <div class="side-name">OURS <span>HEAD</span></div>
-                  <div class="ctx">const base = weapon.power</div>
-                  <label class="pick all"><input type="checkbox" data-all="o" />Take ours</label>
-                  <label class="pick"><input type="checkbox" data-o />const damage = base * 1.0</label>
-                  <label class="pick"><input type="checkbox" data-o />const crit = 2.0</label>
-                </div>
-                <div class="side theirs">
-                  <div class="side-name">THEIRS <span>feature/damage-buff</span></div>
-                  <div class="ctx">const base = weapon.power</div>
-                  <label class="pick all"><input type="checkbox" data-all="t" />Take theirs</label>
-                  <label class="pick"><input type="checkbox" data-t />const damage = base * 1.35</label>
-                  <label class="pick"><input type="checkbox" data-t />const crit = 2.5</label>
-                  <label class="pick"><input type="checkbox" data-t />const bleed = 0.2</label>
-                </div>
-              </div>
-              <div class="result-name">RESULT <span>what gets written</span></div>
-              <div class="result" data-result aria-live="polite"></div>
-            </div>
-          </div>
-        </div>
-      </section>
+      <p class="swipe">Swipe the screenshot to see all of it.</p>
+      <ol class="callouts">
+        <li data-mark="1"><b>1</b>Branches, remotes, tags, stashes and pull requests, with one filter over all of them.</li>
+        <li data-mark="2"><b>2</b>A commit graph with real lanes. Drag a branch onto another to merge or rebase.</li>
+        <li data-mark="3"><b>3</b>Undo and redo for most operations.</li>
+        <li data-mark="4"><b>4</b>Profiles switch identity, forge token and SSH key together.</li>
+        <li data-mark="5"><b>5</b>Stage by file, by hunk, or one line at a time.</li>
+        <li data-mark="6"><b>6</b>Commit, amend or stash. Optional AI messages through OpenRouter.</li>
+        <li data-mark="7"><b>7</b>The git command behind every click, and a place to type your own.</li>
+      </ol>
     </div>
 
-    <section class="commit" id="look">
-      <span class="node" aria-hidden="true"></span>
-      <p class="refs rv"><span class="chip">screenshots</span></p>
-      <h2 class="rv">The real thing.</h2>
-      <div class="tabs rv" role="tablist" aria-label="Screenshots">
-        <button class="tab" role="tab" aria-selected="true" data-cap="Stage a file, a hunk, or a single line.">Diff</button>
-        <button class="tab" role="tab" aria-selected="false" data-cap="Ours and theirs side by side, the result underneath.">Conflicts</button>
-        <button class="tab" role="tab" aria-selected="false" data-cap="GitHub and GitLab, with reviewers, checks and a merge button.">Pull request</button>
-        <button class="tab" role="tab" aria-selected="false" data-cap="Review file by file, threads on the lines they belong to.">Review files</button>
-      </div>
-      <p class="cap rv" data-cap-out>Stage a file, a hunk, or a single line.</p>
-      <div class="shot frame rv">
-        <img class="on" src="docs/screenshots/diff.png?v=2" alt="A diff open next to the staged and unstaged file lists" loading="lazy" width="1680" height="1040" />
-        <img src="docs/screenshots/conflicts.png?v=2" alt="Conflict resolution with checkboxes for ours and theirs" loading="lazy" width="1568" height="731" />
-        <img src="docs/screenshots/review.png?v=2" alt="A pull request open for review inside the app" loading="lazy" width="1568" height="731" />
-        <img src="docs/screenshots/review-files.png?v=2" alt="The files of a pull request, with a comment thread on a changed line" loading="lazy" width="1568" height="731" />
+    <section id="speed">
+      <div class="wrap">
+        <p class="label">Under the hood</p>
+        <h2>Rust inside. No Electron, no webview.</h2>
+        <p class="sub">The window is drawn on the GPU with GPUI, the toolkit the Zed editor is built on. Reads go through libgit2; writes go through your own <code>git</code>.</p>
+        <div class="facts">
+          <div class="fact"><b><span data-size="_x64-setup\.exe$">14</span><small>MB</small></b><span>The whole Windows installer</span></div>
+          <div class="fact"><b>0</b><span>Browsers bundled in it</span></div>
+          <div class="fact"><b>Rust</b><span>All of it, on libgit2</span></div>
+          <div class="fact"><b>$0</b><span>No seats, no subscription</span></div>
+        </div>
+        <p class="origin">I paid for a git GUI for five years. <b>Then I built a faster one.</b></p>
       </div>
     </section>
 
-    <div class="branch b-green">
-      <i class="joint out" aria-hidden="true"></i><i class="joint in" aria-hidden="true"></i>
+    <section id="try">
+      <div class="wrap">
+        <p class="label"><span class="chip orange"><svg class="i s12"><use href="#i-branch"/></svg>feature/drag-and-drop</span>live demo</p>
+        <h2>Drag. Drop. Merged.</h2>
+        <p class="sub">Every action shows the git command it ran. Undo takes it back.</p>
 
-      <section class="commit" id="rest">
-        <span class="node" aria-hidden="true"></span>
-        <p class="refs rv"><span class="chip green">has-your-back</span></p>
-        <h2 class="rv">Easy to use. <em>Hard to break.</em></h2>
-        <ul class="rest rv">
-          <li><span class="k">rebase -i</span><h4>Interactive rebase</h4><p>Drag rows. Preview. Run.</p></li>
-          <li style="--c:var(--orange)"><span class="k">undo / redo</span><h4>A way back</h4><p>For most operations.</p></li>
-          <li style="--c:var(--green)"><span class="k">pr · mr</span><h4>Review in the app</h4><p>GitHub and GitLab, checks and merge included.</p></li>
-          <li style="--c:var(--purple)"><span class="k">--force-with-lease</span><h4>Careful force push</h4><p>Shows what it would drop first.</p></li>
-          <li style="--c:var(--pink)"><span class="k">profiles</span><h4>Work and personal</h4><p>Identity, token and SSH key, switched together.</p></li>
-          <li><span class="k">$ git …</span><h4>Nothing hidden</h4><p>Every action logs the command it ran.</p></li>
-        </ul>
-        <div class="marquee rv" aria-label="More features: Interactive rebase, Squash, Cherry-pick, Undo / redo, Stash, Tags, Worktrees, Submodules, LFS, GitHub pull requests, GitLab merge requests, Profiles, SSH keys, Commit signing, Hooks, Command log, Repo tabs, 21 themes, AI commit messages, Self-updating, --force-with-lease">
-          <div class="belt" aria-hidden="true"><div><span class="chip">Interactive rebase</span><span class="chip orange">Squash</span><span class="chip green">Cherry-pick</span><span class="chip purple">Undo / redo</span><span class="chip pink">Stash</span><span class="chip">Tags</span><span class="chip orange">Worktrees</span><span class="chip green">Submodules</span><span class="chip purple">LFS</span><span class="chip pink">GitHub pull requests</span><span class="chip">GitLab merge requests</span></div><div><span class="chip">Interactive rebase</span><span class="chip orange">Squash</span><span class="chip green">Cherry-pick</span><span class="chip purple">Undo / redo</span><span class="chip pink">Stash</span><span class="chip">Tags</span><span class="chip orange">Worktrees</span><span class="chip green">Submodules</span><span class="chip purple">LFS</span><span class="chip pink">GitHub pull requests</span><span class="chip">GitLab merge requests</span></div></div>
-          <div class="belt back" aria-hidden="true"><div><span class="chip green">Profiles</span><span class="chip purple">SSH keys</span><span class="chip pink">Commit signing</span><span class="chip">Hooks</span><span class="chip orange">Command log</span><span class="chip green">Repo tabs</span><span class="chip purple">21 themes</span><span class="chip pink">AI commit messages</span><span class="chip">Self-updating</span><span class="chip orange">--force-with-lease</span></div><div><span class="chip green">Profiles</span><span class="chip purple">SSH keys</span><span class="chip pink">Commit signing</span><span class="chip">Hooks</span><span class="chip orange">Command log</span><span class="chip green">Repo tabs</span><span class="chip purple">21 themes</span><span class="chip pink">AI commit messages</span><span class="chip">Self-updating</span><span class="chip orange">--force-with-lease</span></div></div>
+        <div class="win" id="graph">
+          <div class="win-head">
+            <span class="name">tally</span>
+            <span class="branch"><svg class="i s12"><use href="#i-branch"/></svg>main</span>
+            <div class="end">
+              <button class="icon-btn" data-undo disabled aria-label="Undo" title="Undo ⌘Z"><svg class="i"><use href="#i-undo"/></svg></button>
+              <button class="icon-btn" data-redo disabled aria-label="Redo" title="Redo ⇧⌘Z"><svg class="i"><use href="#i-redo"/></svg></button>
+            </div>
+          </div>
+          <div class="g-head"><span>Branch / tag</span><span>Graph</span><span>Commit message</span><span>Author</span><span style="text-align:right">Date</span></div>
+          <div class="g-body"><svg aria-hidden="true"></svg></div>
+          <div class="status">
+            <span class="cmd idle" data-cmd><svg class="i s14"><use href="#i-terminal"/></svg><span>Nothing run yet</span></span>
+            <span class="end" data-said></span>
+          </div>
         </div>
-      </section>
+        <div class="try-row">
+          <span data-hint>Drag <span class="chip green"><svg class="i s12"><use href="#i-branch"/></svg>feature/weekly-report</span> onto <span class="chip head"><svg class="i s12"><use href="#i-check"/></svg>main</span></span>
+          <span>or skip the dragging:</span>
+          <button class="btn outline sm" data-do="merge">Merge</button>
+          <button class="btn outline sm" data-do="rebase">Rebase</button>
+        </div>
+      </div>
+    </section>
 
-      <section class="commit">
-        <span class="node" aria-hidden="true"></span>
-        <p class="refs rv"><span class="chip green">learn-as-you-go</span> live demo</p>
-        <h2 class="rv">Learn git <em>by&nbsp;accident.</em></h2>
-        <p class="sub rv">Pick what you want. See the git it runs.</p>
-        <div class="win say rv" id="say">
+    <section>
+      <div class="wrap pair">
+        <div>
+          <p class="label"><span class="chip purple"><svg class="i s12"><use href="#i-branch"/></svg>feature/line-staging</span></p>
+          <h2>Stage the line, not the file.</h2>
+          <p class="sub">Click the lines you want. Commit.</p>
+          <div class="win" id="stage">
+            <div class="win-head">
+              <svg class="i s14" style="color:var(--muted)"><use href="#i-file"/></svg>
+              <span><span class="crumb">src / </span>store.rs</span>
+              <span class="counts"><span class="a">+7</span><span class="d">−1</span></span>
+              <div class="end"><button class="btn outline sm" data-all>Stage all</button></div>
+            </div>
+            <div class="diff" data-lines></div>
+            <div class="status"><span data-count>0 of 8 lines staged</span><span class="end"><button class="btn primary sm" data-commit disabled>Commit</button></span></div>
+          </div>
+        </div>
+        <div>
+          <p class="label"><span class="chip orange"><svg class="i s12"><use href="#i-branch"/></svg>fix/week-start</span></p>
+          <h2>Conflicts are checkboxes.</h2>
+          <p class="sub">Tick ours, theirs, or a bit of both.</p>
+          <div class="win" id="conflict">
+            <div class="win-head">
+              <svg class="i s14" style="color:var(--warning)"><use href="#i-alert"/></svg>
+              <span><span class="crumb">src / </span>week.rs</span>
+              <div class="end"><span class="pill warn" data-state>1 conflict left</span></div>
+            </div>
+            <div class="code-ctx"><div><i>3</i>pub fn monday_before(at: u64) -&gt; u64 {</div><div><i>4</i>    let days = at / DAY;</div></div>
+            <div class="cf" data-card>
+              <div class="cf-head"><b style="font-weight:500">Conflict 1</b><span class="state" data-card-state>not decided yet</span></div>
+              <div class="sides">
+                <div class="side ours">
+                  <label class="side-name"><input type="checkbox" class="cb" data-all="o" />Ours · HEAD<span class="n">2 lines</span></label>
+                  <label class="pick"><input type="checkbox" class="cb" data-o /><span>let weekday = (days + 3) % 7;</span></label>
+                  <label class="pick"><input type="checkbox" class="cb" data-o /><span>(days - weekday) * DAY</span></label>
+                </div>
+                <div class="side theirs">
+                  <label class="side-name"><input type="checkbox" class="cb" data-all="t" />Theirs · fix/week-start<span class="n">3 lines</span></label>
+                  <label class="pick"><input type="checkbox" class="cb" data-t /><span>let start = week_start();</span></label>
+                  <label class="pick"><input type="checkbox" class="cb" data-t /><span>let weekday = (days + 7 - start) % 7;</span></label>
+                  <label class="pick"><input type="checkbox" class="cb" data-t /><span>(days - weekday) * DAY</span></label>
+                </div>
+              </div>
+            </div>
+            <div class="result-head">Result <span>what gets written</span></div>
+            <div class="result" data-result aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="look">
+      <div class="wrap">
+        <p class="label">Screenshots</p>
+        <h2>The real thing.</h2>
+        <div class="seg" role="tablist" aria-label="Screenshots">
+          <button role="tab" aria-selected="true" data-cap="Stage a file, a hunk, or a single line. Unified or side by side.">Diff</button>
+          <button role="tab" aria-selected="false" data-cap="Edit files in place. Hover a name for its type and docs, ⌘-click to jump to it.">Editor</button>
+          <button role="tab" aria-selected="false" data-cap="Search text, file names or symbols across the repository, with a preview next to the hits.">Search</button>
+          <button role="tab" aria-selected="false" data-cap="Ours and theirs side by side. Tick the lines you want; the result is underneath.">Conflicts</button>
+          <button role="tab" aria-selected="false" data-cap="Interactive rebase: pick, squash, reword or drop, and see what you end up with before it runs.">Rebase</button>
+          <button role="tab" aria-selected="false" data-cap="GitHub and GitLab, with reviewers, checks and a merge button.">Pull request</button>
+          <button role="tab" aria-selected="false" data-cap="Review file by file, with the threads on the lines they belong to.">Review files</button>
+        </div>
+        <p class="cap" data-cap-out>Stage a file, a hunk, or a single line. Unified or side by side.</p>
+        <div class="shot frame">
+          <img class="on" src="docs/screenshots/diff.png?v=3" alt="A working-tree diff of src/report.rs, with word-level changes, next to the unstaged and staged file lists" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/editor.png?v=3" alt="The code editor with change bars in the gutter and a hover card showing a method's signature and doc comment" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/search.png?v=3" alt="The search window: matches grouped by file on the left, a preview of the file on the right" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/conflicts.png?v=3" alt="Conflict resolution with checkboxes for ours and theirs, and the result underneath" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/rebase.png?v=3" alt="The interactive rebase planner with one commit set to squash and one to reword, and the resulting history on the right" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/review.png?v=3" alt="A pull request open in the app: the description, the conversation, checks, approvals and reviewers" loading="lazy" width="2000" height="1251" />
+          <img src="docs/screenshots/review-files.png?v=3" alt="The files of a pull request, with a pending comment and a reply thread on changed lines" loading="lazy" width="2000" height="1251" />
+        </div>
+      </div>
+    </section>
+
+    <section id="rest">
+      <div class="wrap">
+        <p class="label">Features</p>
+        <h2>Easy to use. Hard to break.</h2>
+        <ul class="rest">
+          <li><span class="key">rebase -i</span><h3>Interactive rebase</h3><p>Reorder rows, squash, reword. Preview, then run.</p></li>
+          <li><span class="key">undo / redo</span><h3>A way back</h3><p>For most operations, with a history to pick from.</p></li>
+          <li><span class="key">pr · mr</span><h3>Review in the app</h3><p>GitHub and GitLab, checks and merge included.</p></li>
+          <li><span class="key">--force-with-lease</span><h3>Careful force push</h3><p>Shows what it would drop first.</p></li>
+          <li><span class="key">profiles</span><h3>Work and personal</h3><p>Identity, token and SSH key, switched together.</p></li>
+          <li><span class="key">$ git …</span><h3>Nothing hidden</h3><p>Every action logs the command it ran.</p></li>
+        </ul>
+        <div class="more">
+          <p class="label">Also in there</p>
+          <span class="pill">Cherry-pick</span><span class="pill">Squash</span><span class="pill">Stash</span><span class="pill">Tags</span><span class="pill">Worktrees</span><span class="pill">Submodules</span><span class="pill">LFS</span><span class="pill">Blame</span><span class="pill">Code search</span><span class="pill">Go to definition</span><span class="pill">SSH keys</span><span class="pill">Commit signing</span><span class="pill">Hooks</span><span class="pill">Repo tabs</span><span class="pill">Keyboard first</span><span class="pill">Light and dark</span><span class="pill">AI commit messages</span><span class="pill">Self-updating</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="learn">
+      <div class="wrap">
+        <p class="label"><span class="chip green"><svg class="i s12"><use href="#i-branch"/></svg>learn-as-you-go</span>live demo</p>
+        <h2>Learn git by accident.</h2>
+        <p class="sub">Pick what you want. See the git it runs.</p>
+        <div class="win say" id="say">
           <div class="say-list" role="group" aria-label="I want to">
-            <span class="say-label">I WANT TO…</span>
+            <p class="label">I want to</p>
           </div>
           <div class="say-out">
-            <span class="say-label">GITNOOB RUNS</span>
+            <p class="label">gitnoob runs</p>
             <pre class="say-cmd" data-say-cmd aria-live="polite"></pre>
             <p class="say-means" data-say-means></p>
           </div>
         </div>
-        <p class="say-note rv">It runs your own git, so your hooks, signing and SSH keys keep working.</p>
-      </section>
-    </div>
-
-    <section class="commit" id="download">
-      <span class="node" aria-hidden="true"></span>
-      <p class="refs rv"><a class="chip orange" data-version hidden href="https://github.com/AVMG20/gitnoob/releases/latest"></a><span class="chip">download</span></p>
-      <h2 class="rv">Free. <em>GPL. Forever.</em></h2>
-      <div class="dl rv">
-        <div class="os" data-os-card="mac">
-          <span class="chip yours">your system</span>
-          <h3>macOS</h3>
-          <p>Intel and Apple Silicon<span data-size="_universal\.dmg$" data-unit></span></p>
-          <a class="btn ghost" data-asset="_universal\.dmg$" href="https://github.com/AVMG20/gitnoob/releases/latest">Download .dmg</a>
-          <div class="alts"></div>
-        </div>
-        <div class="os" data-os-card="windows">
-          <span class="chip yours">your system</span>
-          <h3>Windows</h3>
-          <p>64-bit installer<span data-size="_x64-setup\.exe$" data-unit></span></p>
-          <a class="btn ghost" data-asset="_x64-setup\.exe$" href="https://github.com/AVMG20/gitnoob/releases/latest">Download .exe</a>
-          <div class="alts"><a data-asset="_x64_en-US\.msi$" href="https://github.com/AVMG20/gitnoob/releases/latest">.msi</a></div>
-        </div>
-        <div class="os" data-os-card="linux">
-          <span class="chip yours">your system</span>
-          <h3>Linux</h3>
-          <p>x86-64, any distribution</p>
-          <a class="btn ghost" data-asset="_amd64\.AppImage$" href="https://github.com/AVMG20/gitnoob/releases/latest">Download .AppImage</a>
-          <div class="alts"><a data-asset="_amd64\.deb$" href="https://github.com/AVMG20/gitnoob/releases/latest">.deb</a><a data-asset="\.x86_64\.rpm$" href="https://github.com/AVMG20/gitnoob/releases/latest">.rpm</a></div>
-        </div>
+        <p class="say-note">It runs your own git, so your hooks, signing and SSH keys keep working.</p>
       </div>
-      <p class="note rv">Needs <code>git</code> on your PATH. Updates itself after that.</p>
     </section>
 
-    <footer class="commit">
-      <span class="node" aria-hidden="true"></span>
-      <span class="chip plain">first commit</span>
-      <span>Built with Tauri, Rust and Vue.</span>
+    <section id="download">
+      <div class="wrap">
+        <p class="label">Download <a class="chip tag" data-version hidden href="https://github.com/AVMG20/gitnoob/releases/latest"></a></p>
+        <h2>Free. GPL. Forever.</h2>
+        <div class="dl">
+          <div class="os" data-os-card="mac">
+            <span class="pill accent yours">your system</span>
+            <h3>macOS</h3>
+            <p>Intel and Apple Silicon<span data-size="_universal\.dmg$" data-unit></span></p>
+            <a class="btn outline" data-asset="_universal\.dmg$" href="https://github.com/AVMG20/gitnoob/releases/latest"><svg class="i s14"><use href="#i-download"/></svg>Download .dmg</a>
+            <div class="alts"></div>
+          </div>
+          <div class="os" data-os-card="windows">
+            <span class="pill accent yours">your system</span>
+            <h3>Windows</h3>
+            <p>64-bit installer<span data-size="_x64-setup\.exe$" data-unit></span></p>
+            <a class="btn outline" data-asset="_x64-setup\.exe$" href="https://github.com/AVMG20/gitnoob/releases/latest"><svg class="i s14"><use href="#i-download"/></svg>Download .exe</a>
+            <div class="alts"></div>
+          </div>
+          <div class="os" data-os-card="linux">
+            <span class="pill accent yours">your system</span>
+            <h3>Linux</h3>
+            <p>x86-64, any distribution</p>
+            <a class="btn outline" data-asset="_amd64\.AppImage$" href="https://github.com/AVMG20/gitnoob/releases/latest"><svg class="i s14"><use href="#i-download"/></svg>Download .AppImage</a>
+            <div class="alts"><a data-asset="_amd64\.deb$" href="https://github.com/AVMG20/gitnoob/releases/latest">.deb</a></div>
+          </div>
+        </div>
+        <p class="note">Needs <code>git</code> on your PATH. Updates itself after that. The macOS app is not notarized and the Windows installer is not signed, so the first launch needs a nudge; the <a href="https://github.com/AVMG20/gitnoob/releases/latest">release notes</a> say how.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>gitnoob · built in Rust with GPUI and gpui-component</span>
       <div class="links">
         <a href="https://github.com/AVMG20/gitnoob">GitHub</a>
         <a href="https://github.com/AVMG20/gitnoob/releases">Releases</a>
         <a href="https://github.com/AVMG20/gitnoob/issues">Issues</a>
         <a href="https://github.com/AVMG20/gitnoob/blob/main/LICENSE">GPL-3.0</a>
       </div>
-    </footer>
-  </div>
+    </div>
+  </footer>
 
   <script>
   (() => {
     const $ = (sel, root = document) => root.querySelector(sel);
     const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    document.documentElement.classList.add('js');
+    const icon = (id, size = 's12') => `<svg class="i ${size}"><use href="#i-${id}"/></svg>`;
+    const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
     const ua = navigator.userAgent;
     const os = /Windows/i.test(ua) ? 'windows'
@@ -701,121 +639,91 @@
       : /Linux|X11/i.test(ua) && !/Android/i.test(ua) ? 'linux'
       : null;
 
-    // ── The lane down the left: it fills as the page scrolls, and a section's
-    //    node lights up once the fill has reached it.
-    const nav = $('#nav');
-    const rail = $('.rail');
-    const tilt = $('.tilt');
-    const nodes = $$('.commit > .node');
-    let railTop = 0;
-    let railHeight = 0;
-    const measure = () => {
-      const page = $('.page').getBoundingClientRect();
-      const first = nodes[0].getBoundingClientRect();
-      const last = nodes[nodes.length - 1].getBoundingClientRect();
-      railTop = first.top - page.top + 8;
-      railHeight = last.top - first.top;
-      rail.style.top = railTop + 'px';
-      rail.style.bottom = 'auto';
-      rail.style.height = railHeight + 'px';
-    };
-    let ticking = false;
-    const paint = () => {
-      ticking = false;
-      nav.classList.toggle('scrolled', scrollY > 8);
-      if (!calm) tilt.style.setProperty('--tilt', Math.max(0, Math.min(1, (tilt.getBoundingClientRect().top - innerHeight * 0.3) / (innerHeight * 0.55))).toFixed(3));
-      if (!rail.offsetParent) return;
-      // At the very bottom the last nodes can never reach the middle, so the fill runs out to them.
-      const reach = innerHeight + scrollY >= document.documentElement.scrollHeight - 4 ? innerHeight : innerHeight * 0.5;
-      const y = Math.max(0, Math.min(railHeight, reach - rail.getBoundingClientRect().top));
-      rail.style.setProperty('--y', y + 'px');
-      for (const node of nodes) node.parentElement.classList.toggle('seen', node.getBoundingClientRect().top < reach);
-    };
-    const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(paint); } };
-    addEventListener('scroll', onScroll, { passive: true });
-    addEventListener('resize', () => { measure(); onScroll(); });
-    addEventListener('load', () => { measure(); paint(); });
-    measure();
-    paint();
+    // ── The numbered marks on the screenshot and the list under it point at each other.
+    (() => {
+      const light = (n, on) => $$(`[data-mark="${n}"]`).forEach((el) => el.classList.toggle('on', on));
+      $$('[data-mark]').forEach((el) => {
+        const n = el.dataset.mark;
+        el.addEventListener('pointerenter', () => light(n, true));
+        el.addEventListener('pointerleave', () => light(n, false));
+        el.addEventListener('focus', () => light(n, true));
+        el.addEventListener('blur', () => light(n, false));
+      });
+    })();
 
-    const seen = new IntersectionObserver((entries) => {
-      for (const entry of entries) if (entry.isIntersecting) { entry.target.classList.add('in'); seen.unobserve(entry.target); }
-    }, { rootMargin: '0px 0px -8% 0px' });
-    $$('.rv').forEach((el) => seen.observe(el));
-
-    // Types a command into a status bar the way the app logs one.
+    // Types a command into a status bar the way the app logs one. Only when you clicked.
     const type = (el, text) => {
       clearInterval(el.timer);
-      el.classList.remove('idle');
       if (calm) { el.textContent = text; return; }
       let i = 0;
       el.textContent = '';
       el.timer = setInterval(() => {
         el.textContent = text.slice(0, ++i);
         if (i >= text.length) clearInterval(el.timer);
-      }, 14);
+      }, 12);
     };
 
     // ── The graph. Three histories of the same small repo: as it starts, after
-    //    merging feature/sprites into main, and after rebasing main onto it.
-    //    Rows are keyed so a commit that moves is the same element sliding.
+    //    merging feature/weekly-report into main, and after rebasing main onto it.
+    //    Rows are keyed so a commit that moves is the same element moving.
     (() => {
       const win = $('#graph');
       const body = $('.g-body', win);
       const svg = $('svg', body);
       const cmd = $('[data-cmd]', win);
+      const cmdText = $('span', cmd);
       const said = $('[data-said]', win);
       const undoBtn = $('[data-undo]', win);
       const redoBtn = $('[data-redo]', win);
       const hint = $('[data-hint]');
       const doBtns = $$('[data-do]');
-      const ROW = 38;
-      const LANES = ['var(--blue)', 'var(--orange)'];
-      const X = (lane) => 20 + lane * 26;
+      const ROW = 32;
+      const LANES = ['var(--lane-blue)', 'var(--lane-green)'];
+      const X = (lane) => 20 + lane * 22;
       const Y = (row) => row * ROW + ROW / 2;
 
-      const people = { AV: 'Arno Visker', SO: 'Sam Okafor', NP: 'Nadia Petrova' };
+      const people = { SV: 'Sanne de Vries', PB: 'Pieter Bos', NP: 'Nadia Petrova' };
       const text = {
-        mg: ["Merge branch 'feature/sprites'", 'AV'],
-        m3: ['Write down the controls', 'AV'],
-        f2: ['Draw a sprite from a sheet', 'SO'],
-        m2: ['Tilemap, and looking a tile up by position', 'NP'],
-        f1: ['A sprite is a position and a frame', 'SO'],
-        m1: ['Fit the canvas to its element, retina included', 'SO'],
-        m0: ['First commit: renderer, mixer and a boot function', 'NP'],
+        mg: ["Merge branch 'feature/weekly-report'", 'SV', 'now'],
+        m3: ['Say so when the store cannot be read', 'PB', '19d ago'],
+        f2: ['Fix the example in the doc comment', 'NP', '21d ago'],
+        f1: ['Show the week as bars per day', 'NP', '22d ago'],
+        m2: ['tally report 0 counts from Monday', 'SV', '26d ago'],
+        m1: ['Find the Monday a week starts on', 'SV', '26d ago'],
+        m0: ['Version 0.2.0', 'SV', '23 Oct 2026'],
       };
       // key, lane, hash, parents, refs
       const histories = {
         base: [
-          ['m3', 0, '8c41d07', ['m2'], ['main']],
-          ['f2', 1, 'e92b6a3', ['f1'], ['feature/sprites']],
-          ['m2', 0, '5d0f1be', ['m1'], []],
-          ['f1', 1, '27a94c8', ['m1'], []],
-          ['m1', 0, 'b3e6f52', ['m0'], ['v0.1.0']],
-          ['m0', 0, '91c7a0d', [], []],
+          ['m3', 0, '3402791', ['m2'], ['main']],
+          ['f2', 1, '6b17040', ['f1'], ['feature/weekly-report']],
+          ['f1', 1, '4a0480f', ['m1'], []],
+          ['m2', 0, '6c9fd22', ['m1'], []],
+          ['m1', 0, 'c45fd9d', ['m0'], []],
+          ['m0', 0, '14ddc17', [], ['v0.2.0']],
         ],
         merged: [
           ['mg', 0, 'f4a80c2', ['m3', 'f2'], ['main']],
-          ['m3', 0, '8c41d07', ['m2'], []],
-          ['f2', 1, 'e92b6a3', ['f1'], ['feature/sprites']],
-          ['m2', 0, '5d0f1be', ['m1'], []],
-          ['f1', 1, '27a94c8', ['m1'], []],
-          ['m1', 0, 'b3e6f52', ['m0'], ['v0.1.0']],
-          ['m0', 0, '91c7a0d', [], []],
+          ['m3', 0, '3402791', ['m2'], []],
+          ['f2', 1, '6b17040', ['f1'], ['feature/weekly-report']],
+          ['f1', 1, '4a0480f', ['m1'], []],
+          ['m2', 0, '6c9fd22', ['m1'], []],
+          ['m1', 0, 'c45fd9d', ['m0'], []],
+          ['m0', 0, '14ddc17', [], ['v0.2.0']],
         ],
         // A rebase writes new commits, so the two that moved get new hashes.
         rebased: [
           ['m3', 0, 'a07e3d9', ['m2'], ['main']],
-          ['m2', 0, '6b1c94f', ['f2'], []],
-          ['f2', 0, 'e92b6a3', ['f1'], ['feature/sprites']],
-          ['f1', 0, '27a94c8', ['m1'], []],
-          ['m1', 0, 'b3e6f52', ['m0'], ['v0.1.0']],
-          ['m0', 0, '91c7a0d', [], []],
+          ['m2', 0, '9b1c94f', ['f2'], []],
+          ['f2', 0, '6b17040', ['f1'], ['feature/weekly-report']],
+          ['f1', 0, '4a0480f', ['m1'], []],
+          ['m1', 0, 'c45fd9d', ['m0'], []],
+          ['m0', 0, '14ddc17', [], ['v0.2.0']],
         ],
       };
       const actions = {
-        merge: { to: 'merged', run: 'git merge --autostash feature/sprites', said: 'Merged feature/sprites into main' },
-        rebase: { to: 'rebased', run: 'git rebase --autostash feature/sprites', said: 'Rebased main onto feature/sprites' },
+        merge: { to: 'merged', run: 'git merge --autostash feature/weekly-report', said: 'Merged feature/weekly-report into main' },
+        rebase: { to: 'rebased', run: 'git rebase --autostash feature/weekly-report', said: 'Rebased main onto feature/weekly-report' },
       };
 
       const rows = new Map();
@@ -824,13 +732,13 @@
       const future = [];
 
       const chip = (ref) => {
-        if (ref === 'main') return '<span class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>main</span>';
-        if (ref.startsWith('v')) return `<span class="chip plain">${ref}</span>`;
-        return `<span class="chip orange" data-drag tabindex="0" role="button" aria-label="Drag ${ref} onto main">${ref}</span>`;
+        if (ref === 'main') return `<span class="chip head">${icon('check')}main</span>`;
+        if (ref.startsWith('v')) return `<span class="chip tag">${icon('tag')}${ref}</span>`;
+        return `<span class="chip green" data-drag tabindex="0" role="button" aria-label="Drag ${ref} onto main" title="${ref}">${icon('branch')}weekly-report</span>`;
       };
 
       const edge = (from, to) => {
-        const [x1, y1, x2, y2, r] = [X(from.lane), Y(from.row), X(to.lane), Y(to.row), 10];
+        const [x1, y1, x2, y2, r] = [X(from.lane), Y(from.row), X(to.lane), Y(to.row), 8];
         if (x1 === x2) return `M${x1} ${y1}V${y2}`;
         // A branch runs down its own lane and turns into its parent; a merge
         // leaves its node sideways and then runs down the lane it took in.
@@ -848,68 +756,56 @@
         })).join('');
       };
 
-      const draw = (instant) => {
+      const draw = () => {
         const history = histories[now];
         body.style.height = history.length * ROW + 'px';
         const kept = new Set();
-        history.forEach(([key, lane, hash, , refs], row) => {
+        history.forEach(([key, lane, hash, parents, refs], row) => {
           let el = rows.get(key);
           if (!el) {
-            const [message, who] = text[key];
+            const [message, who, when] = text[key];
             el = document.createElement('div');
             el.className = 'g-row';
-            el.innerHTML = `<span class="g"><i class="dot">${who}</i></span><span class="m"><span class="t"></span></span><span class="who">${people[who]}</span><code class="h"></code>`;
+            el.innerHTML = `<span class="refs"></span><span class="g"><i class="dot">${who}</i></span><span class="t"></span><span class="who">${people[who]}</span><span class="when">${when}</span>`;
             $('.t', el).textContent = message;
-            if (!instant) {
-              el.classList.add('enter');
-              requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('enter')));
-            }
             body.append(el);
             rows.set(key, el);
           }
           kept.add(key);
-          el.dataset.key = key;
           el.style.transform = `translateY(${row * ROW}px)`;
+          el.title = hash;
           const dot = $('.dot', el);
           dot.style.left = X(lane) + 'px';
           dot.style.setProperty('--c', LANES[lane]);
-          const h = $('.h', el);
-          if (h.textContent && h.textContent !== hash) {
-            h.classList.add('new');
-            setTimeout(() => h.classList.remove('new'), 900);
-          }
-          h.textContent = hash;
+          dot.classList.toggle('merge', parents.length > 1);
           const wanted = refs.join(' ');
           if (el.dataset.refs !== wanted) {
             el.dataset.refs = wanted;
-            $$('.chip', el).forEach((old) => old.remove());
-            $('.m', el).insertAdjacentHTML('afterbegin', refs.map(chip).join(''));
+            $('.refs', el).innerHTML = refs.map(chip).join('');
           }
         });
         for (const [key, el] of rows) {
           if (kept.has(key)) continue;
           rows.delete(key);
-          el.classList.add('leave');
-          setTimeout(() => el.remove(), 320);
+          el.remove();
         }
-        if (instant || calm) {
-          svg.innerHTML = lines(history);
-        } else {
-          svg.style.opacity = 0;
-          setTimeout(() => { svg.innerHTML = lines(history); svg.style.opacity = 1; }, 300);
-        }
+        svg.innerHTML = lines(history);
 
         const fresh = now === 'base';
         undoBtn.disabled = !past.length;
         redoBtn.disabled = !future.length;
         undoBtn.classList.toggle('nudge', !fresh && !!past.length);
         doBtns.forEach((button) => { button.disabled = !fresh; });
-        $$('[data-drag]', body).forEach((el) => el.classList.toggle('hint', fresh));
         hint.innerHTML = fresh
-          ? 'Drag <span class="chip orange">feature/sprites</span> onto <span class="chip">main</span>'
-          : 'Now take it back with <b style="color:var(--bright)">Undo</b>, and try the other one.';
+          ? `Drag <span class="chip green">${icon('branch')}feature/weekly-report</span> onto <span class="chip head">${icon('check')}main</span>`
+          : 'Now take it back with Undo, and try the other one.';
       };
 
+      const run = (line, what) => {
+        cmd.classList.remove('idle');
+        type(cmdText, line);
+        said.textContent = what;
+      };
       const head = (name) => histories[name][0][2];
       const act = (name) => {
         if (now !== 'base') return;
@@ -917,8 +813,7 @@
         past.push({ from: now, name });
         future.length = 0;
         now = action.to;
-        type(cmd, '$ ' + action.run);
-        said.textContent = action.said;
+        run(action.run, action.said);
         draw();
       };
       // Undo is a reset back to where the branch stood, keeping open work.
@@ -927,8 +822,7 @@
         if (!step) return;
         future.push(step);
         now = step.from;
-        type(cmd, `$ git reset --keep ${head(now)}`);
-        said.textContent = 'Undid: ' + actions[step.name].said.toLowerCase();
+        run(`git reset --keep ${head(now)}`, 'Undid: ' + actions[step.name].said.toLowerCase());
         draw();
       };
       const redo = () => {
@@ -936,8 +830,7 @@
         if (!step) return;
         past.push(step);
         now = actions[step.name].to;
-        type(cmd, `$ git reset --keep ${head(now)}`);
-        said.textContent = 'Redid: ' + actions[step.name].said.toLowerCase();
+        run(`git reset --keep ${head(now)}`, 'Redid: ' + actions[step.name].said.toLowerCase());
         draw();
       };
       undoBtn.addEventListener('click', undo);
@@ -951,10 +844,11 @@
         closeMenu();
         menu = document.createElement('div');
         menu.className = 'menu';
-        menu.style.top = ROW - 2 + 'px';
+        menu.style.top = ROW + 2 + 'px';
         menu.innerHTML = `
-          <button data-pick="merge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>Merge feature/sprites into main</button>
-          <button data-pick="rebase"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v6M18 9a9 9 0 0 1-9 9"/></svg>Rebase main onto feature/sprites</button>`;
+          <p class="mlab">feature/weekly-report → main</p>
+          <button data-pick="merge">${icon('merge', '')}Merge feature/weekly-report into main</button>
+          <button data-pick="rebase">${icon('rebase', '')}Rebase main onto feature/weekly-report</button>`;
         body.append(menu);
         menu.addEventListener('click', (event) => {
           const pick = event.target.closest('[data-pick]');
@@ -977,7 +871,6 @@
         closeMenu();
         const box = source.getBoundingClientRect();
         const ghost = source.cloneNode(true);
-        ghost.classList.remove('hint');
         ghost.classList.add('ghost');
         document.body.append(ghost);
         drag = { source, ghost, dx: event.clientX - box.left, dy: event.clientY - box.top, over: false };
@@ -991,7 +884,7 @@
         drag.ghost.style.left = event.clientX - drag.dx + 'px';
         drag.ghost.style.top = event.clientY - drag.dy + 'px';
         const box = targetRow().getBoundingClientRect();
-        drag.over = event.clientY >= box.top - 6 && event.clientY <= box.bottom + 6 && event.clientX >= box.left && event.clientX <= box.right;
+        drag.over = event.clientY >= box.top - 4 && event.clientY <= box.bottom + 4 && event.clientX >= box.left && event.clientX <= box.right;
         targetRow().classList.toggle('over', drag.over);
       };
       const drop = () => {
@@ -1011,7 +904,7 @@
         if (event.target.matches('[data-drag]') && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMenu(); }
       });
 
-      // ⌘Z and ⌘⇧Z work while the demo is on screen.
+      // ⌘Z and ⇧⌘Z work while the demo is on screen.
       let onScreen = false;
       new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; }, { threshold: 0.4 }).observe(win);
       addEventListener('keydown', (event) => {
@@ -1020,10 +913,24 @@
         (event.shiftKey ? redo : undo)();
       });
 
-      draw(true);
+      draw();
     })();
 
-    // ── Staging by line. Staged lines leave with the commit; the rest stay.
+    // A small Rust highlighter for the demos, in the app's syntax colours.
+    const rust = (code) => {
+      if (/^\s*\/\//.test(code)) return `<span class="c">${escape(code)}</span>`;
+      const token = /\b(pub|fn|let|mut|impl|return|if|else|for|in|match|self|Self)\b|\b(Option|Entry|str|String|u64|Some|None)\b|\b(\d+)\b|(\w+)(?=\()|(->|[{}()[\];,?&<>])/g;
+      let out = '';
+      let last = 0;
+      for (const m of code.matchAll(token)) {
+        const kind = m[1] ? 'k' : m[2] ? 'ty' : m[3] ? 'nu' : m[4] ? 'f' : 'pu';
+        out += escape(code.slice(last, m.index)) + `<span class="${kind}">${escape(m[0])}</span>`;
+        last = m.index + m[0].length;
+      }
+      return out + escape(code.slice(last));
+    };
+
+    // ── Staging by line. Picked lines leave with the commit; the rest stay.
     (() => {
       const win = $('#stage');
       const out = $('[data-lines]', win);
@@ -1031,52 +938,54 @@
       const commit = $('[data-commit]', win);
       const all = $('[data-all]', win);
       const source = [
-        [' ', '  private volume = 0.6'],
-        ['+', '  private muted = false'],
-        [' ', '  private readonly channels = new Map()'],
+        [' ', '    pub fn running(&self) -> Option<&Entry> {'],
+        [' ', '        self.entries.iter().find(|e| e.end.is_none())'],
+        [' ', '    }'],
         [' ', ''],
-        ['+', '  mute(on = true) {'],
-        ['+', '    this.muted = on'],
-        ['+', '  }'],
+        ['+', '    /// The project you worked on last.'],
+        ['+', '    pub fn last_project(&self) -> Option<&str> {'],
+        ['+', '        let last = self.entries.last()?;'],
+        ['+', '        Some(last.project.as_str())'],
+        ['+', '    }'],
         ['+', ''],
-        [' ', '  levelFor(name: string) {'],
-        ['+', '    if (this.muted) return 0'],
-        ['-', '    return this.volume * this.channels.get(name)'],
-        ['+', '    return this.volume * (this.channels.get(name) ?? 1)'],
-        [' ', '  }'],
+        [' ', '    pub fn stop(&mut self) -> Option<Entry> {'],
+        ['-', '        let open = self.entries.first_mut()?;'],
+        ['+', '        let open = self.entries.last_mut()?;'],
       ];
       let lines = [];
-      const escape = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
-      const colour = (s) => escape(s)
-        .replace(/\b(private|readonly|return|if|new)\b/g, '<b class="k">$1</b>')
-        .replace(/\b(this|true|false|\d+(?:\.\d+)?)\b/g, '<b class="n">$1</b>');
 
       const changed = () => lines.filter((line) => line.sign !== ' ');
       const status = () => {
         const open = changed();
-        const staged = open.filter((line) => line.staged).length;
-        commit.disabled = !staged;
-        commit.textContent = staged ? `Commit ${staged} line${staged > 1 ? 's' : ''}` : 'Commit';
+        const picked = open.filter((line) => line.staged).length;
+        commit.disabled = !picked;
+        commit.textContent = picked ? `Commit ${picked} line${picked > 1 ? 's' : ''}` : 'Commit';
         all.hidden = !open.length;
-        all.textContent = open.length && staged === open.length ? 'Unstage all' : 'Stage all';
+        all.textContent = open.length && picked === open.length ? 'Unstage all' : 'Stage all';
         if (!open.length) {
-          count.innerHTML = 'Nothing left to commit. <a href="#" data-again style="color:var(--blue)">Start over</a>';
+          count.innerHTML = 'Nothing left to commit. <a href="#" data-again style="color:var(--match)">Start over</a>';
           commit.hidden = true;
         } else {
-          count.textContent = `${staged} of ${open.length} lines staged`;
+          count.textContent = `${picked} of ${open.length} lines staged`;
           commit.hidden = false;
         }
       };
       const render = () => {
-        out.innerHTML = '<div class="hunk">@@ -14,6 +14,12 @@ export class Mixer {</div>';
+        out.innerHTML = '<div class="hunk">@@ -18,6 +18,12 @@ impl Store {</div>';
+        let a = 18;
+        let b = 18;
         lines.forEach((line, index) => {
           const plain = line.sign === ' ';
           const el = document.createElement(plain ? 'div' : 'button');
           el.className = 'ln ' + (plain ? '' : line.sign === '+' ? 'add' : 'del');
-          el.innerHTML = `${plain ? '<i></i>' : '<i class="box"></i>'}<b class="sg">${line.sign === '-' ? '−' : line.sign}</b><code>${colour(line.code) || ' '}</code>`;
+          const left = line.sign === '+' ? '' : a++;
+          const right = line.sign === '-' ? '' : b++;
+          el.innerHTML = `${plain ? '<i></i>' : '<input type="checkbox" class="cb box" tabindex="-1" aria-hidden="true" />'}<span class="n">${left}</span><span class="n">${right}</span><span class="sg">${line.sign === '-' ? '−' : line.sign === '+' ? '+' : ''}</span><code>${rust(line.code) || ' '}</code>`;
           if (!plain) {
             el.setAttribute('aria-pressed', line.staged);
+            el.setAttribute('aria-label', `${line.sign === '-' ? 'Removed' : 'Added'} line: ${line.code.trim() || 'blank'}`);
             el.dataset.index = index;
+            $('.box', el).checked = line.staged;
           }
           out.append(el);
         });
@@ -1090,6 +999,7 @@
         const line = lines[el.dataset.index];
         line.staged = !line.staged;
         el.setAttribute('aria-pressed', line.staged);
+        $('.box', el).checked = line.staged;
         status();
       });
       all.addEventListener('click', () => {
@@ -1099,14 +1009,11 @@
         render();
       });
       commit.addEventListener('click', () => {
-        // What was staged is history now: additions become plain lines,
+        // What was picked is history now: additions become plain lines,
         // deletions disappear.
-        $$('button.ln[aria-pressed="true"]', out).forEach((el) => { if (el.classList.contains('del')) el.classList.add('gone'); });
-        setTimeout(() => {
-          lines = lines.filter((line) => !(line.staged && line.sign === '-'));
-          lines.forEach((line) => { if (line.staged) { line.sign = ' '; line.staged = false; } });
-          render();
-        }, calm ? 0 : 260);
+        lines = lines.filter((line) => !(line.staged && line.sign === '-'));
+        lines.forEach((line) => { if (line.staged) { line.sign = ' '; line.staged = false; } });
+        render();
       });
       count.addEventListener('click', (event) => { if (event.target.matches('[data-again]')) { event.preventDefault(); reset(); } });
       reset();
@@ -1117,23 +1024,49 @@
       const win = $('#conflict');
       const out = $('[data-result]', win);
       const state = $('[data-state]', win);
+      const card = $('[data-card]', win);
+      const cardState = $('[data-card-state]', win);
       const sides = { o: $$('[data-o]', win), t: $$('[data-t]', win) };
       const heads = { o: $('[data-all="o"]', win), t: $('[data-all="t"]', win) };
-      const line = (kind, text) => { const el = document.createElement('div'); el.className = kind; el.textContent = text; return el; };
+      const row = (n, kind, code) => {
+        const el = document.createElement('div');
+        if (kind) el.className = kind;
+        el.innerHTML = `<i>${n}</i><span>${rust(code)}</span>`;
+        return el;
+      };
       const render = () => {
-        const picked = ['o', 't'].flatMap((side) => sides[side].filter((box) => box.checked).map((box) => line(side, box.parentElement.textContent)));
+        const picked = ['o', 't'].flatMap((side) => sides[side].filter((box) => box.checked).map((box) => [side, box.nextElementSibling.textContent]));
+        const counts = {};
         for (const side of ['o', 't']) {
           const on = sides[side].filter((box) => box.checked).length;
+          counts[side] = on;
           heads[side].checked = on === sides[side].length;
           heads[side].indeterminate = on > 0 && on < sides[side].length;
         }
-        out.replaceChildren(
-          line('c', 'const base = weapon.power'),
-          ...(picked.length ? picked : [line('undecided', 'Undecided. Tick the lines you want to keep.')]),
-          line('c', 'return hit(target, damage, crit)'),
-        );
-        state.textContent = picked.length ? 'Resolved' : '1 conflict left';
-        state.classList.toggle('ok', picked.length > 0);
+        let n = 3;
+        const rowsOut = [row(n++, '', 'pub fn monday_before(at: u64) -> u64 {'), row(n++, '', '    let days = at / DAY;')];
+        if (picked.length) {
+          picked.forEach(([side, code]) => rowsOut.push(row(n++, side, '    ' + code)));
+        } else {
+          const wait = document.createElement('div');
+          wait.className = 'undecided';
+          wait.textContent = 'Not decided yet. Tick the lines you want to keep.';
+          rowsOut.push(wait);
+        }
+        rowsOut.push(row(n, '', '}'));
+        out.replaceChildren(...rowsOut);
+
+        const whole = (side) => counts[side] === sides[side].length;
+        const how = !picked.length ? 'not decided yet'
+          : whole('o') && !counts.t ? 'took ours'
+          : whole('t') && !counts.o ? 'took theirs'
+          : whole('o') && whole('t') ? 'took both'
+          : 'picked line by line';
+        cardState.textContent = how;
+        cardState.classList.toggle('ok', picked.length > 0);
+        card.classList.toggle('done', picked.length > 0);
+        state.textContent = picked.length ? 'all 1 decided' : '1 conflict left';
+        state.className = 'pill ' + (picked.length ? 'ok' : 'warn');
       };
       win.addEventListener('change', (event) => {
         const side = event.target.dataset.all;
@@ -1143,17 +1076,28 @@
       render();
     })();
 
-    // ── Screenshot tabs
+    // ── Screenshot tabs, with ← → between them like the app's segmented controls.
     (() => {
-      const tabs = $$('.tab');
+      const tabs = $$('#look [role="tab"]');
       const shots = $$('.frame img');
       const cap = $('[data-cap-out]');
-      tabs.forEach((tab, index) => tab.addEventListener('click', () => {
-        tabs.forEach((other, i) => other.setAttribute('aria-selected', i === index));
+      const show = (index) => {
+        tabs.forEach((other, i) => { other.setAttribute('aria-selected', i === index); other.tabIndex = i === index ? 0 : -1; });
         shots.forEach((shot, i) => shot.classList.toggle('on', i === index));
         shots[index].loading = 'eager';
-        cap.textContent = tab.dataset.cap;
-      }));
+        cap.textContent = tabs[index].dataset.cap;
+      };
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => show(index));
+        tab.addEventListener('keydown', (event) => {
+          const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+          if (!step) return;
+          const next = (index + step + tabs.length) % tabs.length;
+          show(next);
+          tabs[next].focus();
+        });
+      });
+      show(0);
     })();
 
     // ── Plain words in, the git command out. These are the arguments the app
@@ -1162,9 +1106,9 @@
       const wants = [
         ['Get everyone\'s latest work', 'git fetch --prune --all', 'Downloads new commits from every remote and forgets branches that were deleted there. Your files stay as they are.'],
         ['Park my half-finished work', 'git stash push --include-untracked', 'Puts your changes on a shelf, new files included, and leaves a clean tree. Pop it back when you are ready.'],
-        ['Unstage that one file', 'git restore --staged -- ":(literal)src/audio/mixer.ts"', 'Takes the file out of the next commit. Your edits stay on disk.'],
-        ['Undo that merge', 'git reset --keep 3f2a91c', 'Moves the branch back to where it was before, and keeps your uncommitted work.'],
-        ['Force push without wiping a teammate\'s work', 'git push --force-with-lease=refs/heads/fix/login:8c1d2e7 origin refs/heads/fix/login:refs/heads/fix/login', 'Overwrites the remote branch only if nobody pushed since you last looked. Otherwise it stops.'],
+        ['Unstage that one file', 'git restore --staged -- ":(literal)src/store.rs"', 'Takes the file out of the next commit. Your edits stay on disk.'],
+        ['Undo that merge', 'git reset --keep 3402791', 'Moves the branch back to where it was before, and keeps your uncommitted work.'],
+        ['Force push without wiping a teammate\'s work', 'git push --force-with-lease=refs/heads/fix/rounding:8b28cc0 origin refs/heads/fix/rounding:refs/heads/fix/rounding', 'Overwrites the remote branch only if nobody pushed since you last looked. Otherwise it stops.'],
       ];
       const list = $('.say-list');
       const cmd = $('[data-say-cmd]');
@@ -1190,12 +1134,16 @@
     (async () => {
       const label = { windows: ' for Windows', mac: ' for macOS', linux: ' for Linux' }[os];
       const main = { windows: /_x64-setup\.exe$/, mac: /_universal\.dmg$/, linux: /_amd64\.AppImage$/ }[os];
-      if (os) $(`[data-os-card="${os}"]`)?.classList.add('you');
+      const card = os && $(`[data-os-card="${os}"]`);
+      if (card) {
+        card.classList.add('you');
+        $('.btn', card).classList.replace('outline', 'primary');
+      }
       try {
         const res = await fetch('https://api.github.com/repos/AVMG20/gitnoob/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
         if (!res.ok) return;
         const release = await res.json();
-        $$('[data-version]').forEach((el) => { el.textContent = release.tag_name; el.hidden = false; });
+        $$('[data-version]').forEach((el) => { el.innerHTML = icon('tag') + escape(release.tag_name); el.hidden = false; });
         const find = (pattern) => release.assets.find((asset) => pattern.test(asset.name));
         $$('[data-asset]').forEach((a) => {
           const asset = find(new RegExp(a.dataset.asset));
