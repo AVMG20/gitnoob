@@ -68,8 +68,11 @@ pub enum EditorEvent {
     Edited,
     /// Save state, caret or facts changed: re-render the header.
     Changed,
-    /// Open something (⌘-click target, "Show in Diff", blame "Show this file's change").
+    /// Open something (⌘-click target, blame "Show this file's change").
     Open(CenterItem),
+    /// The change card's "Show in Diff": this tab's diff at a line (1-based), whatever the
+    /// "open changes as a file" setting says.
+    ShowDiff { line: u32, staged: bool },
 }
 
 /// One change against HEAD: new-side lines `start..start+len` (0-based), and the old lines.
@@ -1013,24 +1016,24 @@ impl FileEditor {
         }
     }
 
-    fn render_card(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_card(&self, i: usize, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let c = ui(cx);
         let w = work(cx);
         let ch = &self.changes[i];
         let editable = matches!(self.source, Source::Work { .. }) && self.save_state != SaveState::ReadOnly;
         let n = self.changes.len();
         let old_text = ch.old.join("\n");
-        let kind = match ch.kind {
-            ChangeKind::Added => "Added lines",
-            ChangeKind::Modified => "Changed lines",
-            ChangeKind::Deleted => "Deleted lines",
+        let (kind, tint) = match ch.kind {
+            ChangeKind::Added => ("Added lines", w.added),
+            ChangeKind::Modified => ("Changed lines", c.accent),
+            ChangeKind::Deleted => ("Deleted lines", w.removed),
         };
         let start = ch.start as u32 + 1;
         let path = self.path().to_string();
         div()
             .id("change-card")
-            .w(u(520.))
-            .max_w_full()
+            .occlude()
+            .w(width)
             .rounded(px(6.))
             .border_1()
             .border_color(c.border)
@@ -1045,6 +1048,7 @@ impl FileEditor {
                     .gap(u(6.))
                     .border_b_1()
                     .border_color(c.border)
+                    .child(div().size(u(8.)).rounded_full().bg(tint))
                     .child(div().text_color(c.muted).child(format!("Change {} of {n} · {kind}", i + 1)))
                     .child(div().flex_1())
                     .child(Button::new("card-prev").icon(icon("chevron-up")).ghost().xsmall().tooltip("Previous change (⌥↑)").on_click(cx.listener(|this, _, window, cx| this.step_change(-1, window, cx))))
@@ -1058,9 +1062,14 @@ impl FileEditor {
                 d.child(
                     div()
                         .id("card-old")
-                        .max_h(u(220.))
-                        .overflow_y_scroll()
-                        .bg(w.removed_bg)
+                        .max_h(u(260.))
+                        .overflow_scroll()
+                        // What was there before: red when it is gone, the change colour when it
+                        // was rewritten.
+                        .bg(Hsla { a: 0.10, ..tint })
+                        .border_l_2()
+                        .border_color(tint)
+                        .text_color(c.text)
                         .px(u(10.))
                         .py(u(6.))
                         .font_family(code_font(cx))
@@ -1086,7 +1095,7 @@ impl FileEditor {
                     .child(Button::new("card-diff").label("Show in Diff").ghost().small().on_click(cx.listener(move |this, _, _, cx| {
                         this.card = None;
                         let staged = this.project.read(cx).status.as_ref().is_some_and(|s| !s.unstaged.iter().any(|e| e.path == path) && s.staged.iter().any(|e| e.path == path));
-                        cx.emit(EditorEvent::Open(CenterItem::WorkFile { path: path.clone(), diff: true, staged, line: Some(start), keep: false }));
+                        cx.emit(EditorEvent::ShowDiff { line: start, staged });
                     }))),
             )
     }
@@ -1256,7 +1265,21 @@ impl Render for FileEditor {
                             .child(Editor::new(&self.state).appearance(false).font_family(code_font(cx)).text_size(code_size(cx)).size_full()),
                     )
                     .children(self.blame.clone().map(|b| div().absolute().top_0().bottom_0().left_0().w(px(blame_w)).child(b)))
-                    .when_some(self.card.filter(|&i| i < self.changes.len()), |d, i| d.child(div().absolute().top(u(12.)).left(px(blame_w + 60.)).right(u(24.)).child(self.render_card(i, cx))))
+                    .when_some(self.card.filter(|&i| i < self.changes.len()), |d, i| {
+                        let ch = &self.changes[i];
+                        let st = self.state.read(cx);
+                        let lines = st.text().lines_len().max(1);
+                        // As wide as the text area allows, so old lines rarely need scrolling.
+                        let room = st.input_bounds().size.width - st.line_number_width() - px(36.);
+                        let width = room.min(px(1200.)).max(px(360.));
+                        let (first, last, between) = match ch.kind {
+                            ChangeKind::Deleted if ch.start >= lines => (lines - 1, lines - 1, false),
+                            ChangeKind::Deleted => (ch.start, ch.start, true),
+                            _ => (ch.start.min(lines - 1), (ch.start + ch.len.max(1) - 1).min(lines - 1), false),
+                        };
+                        let card = self.render_card(i, width, cx);
+                        d.child(crate::row_pinned::row_pinned(self.state.clone(), first, last, between, card))
+                    })
                     .when_some(self.usages.clone(), |d, popup| d.child(div().absolute().top(u(40.)).left_0().right_0().flex().justify_center().child(popup)))
                     .when_some(self.goto.clone(), |d, input| {
                         d.child(

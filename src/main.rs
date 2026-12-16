@@ -42,6 +42,7 @@ mod review_model;
 mod review_store;
 mod review_view;
 mod rewrite_dialogs;
+mod row_pinned;
 mod review_ui;
 mod right_panel;
 mod screenshot;
