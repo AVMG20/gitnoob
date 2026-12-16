@@ -32,6 +32,8 @@ pub struct CommitDetails {
     /// The file list takes ↑ ↓ once a file in it was clicked.
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Diff or File for the files ↑ ↓ opens: Tab in the list flips it.
+    diff: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -44,7 +46,7 @@ impl CommitDetails {
             }
         })];
         let oid = project.read(cx).selected_commit.clone();
-        let mut this = Self { project, oid: None, detail: None, signature: None, error: None, loading: false, collapsed: HashSet::new(), selected: None, menu_path: None, seq: 0, focus: cx.focus_handle(), scroll: ScrollHandle::new(), _subs: subs };
+        let mut this = Self { project, oid: None, detail: None, signature: None, error: None, loading: false, collapsed: HashSet::new(), selected: None, menu_path: None, seq: 0, focus: cx.focus_handle(), scroll: ScrollHandle::new(), diff: true, _subs: subs };
         this.load(oid, cx);
         this
     }
@@ -84,7 +86,7 @@ impl CommitDetails {
 
     fn open_file(&mut self, path: String, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(oid) = self.detail.as_ref().map(|d| d.oid.clone()) else { return };
-        let item = CenterItem::CommitFile { oid, path, diff: true, keep };
+        let item = CenterItem::CommitFile { oid, path, diff: self.diff, keep };
         self.project.update(cx, |p, cx| p.open(item, cx));
         // Opening focuses the new tab; the list takes the keys back once it has.
         let focus = self.focus.clone();
@@ -250,6 +252,16 @@ impl Render for CommitDetails {
             .id("commit-details")
             .key_context("CommitFiles")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::actions::SwitchFileMode, window, cx| {
+                // Tab: the open file switches Diff/File (and takes the focus) further up; the list
+                // keeps the keys and opens the next files the same way.
+                if this.selected.is_some() {
+                    this.diff = !this.diff;
+                    let focus = this.focus.clone();
+                    window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+                }
+                cx.propagate();
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 if k.modifiers.modified() {
