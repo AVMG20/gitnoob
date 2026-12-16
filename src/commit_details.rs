@@ -29,6 +29,9 @@ pub struct CommitDetails {
     selected: Option<String>,
     menu_path: Option<String>,
     seq: u64,
+    /// The file list takes ↑ ↓ once a file in it was clicked.
+    focus: FocusHandle,
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -41,9 +44,52 @@ impl CommitDetails {
             }
         })];
         let oid = project.read(cx).selected_commit.clone();
-        let mut this = Self { project, oid: None, detail: None, signature: None, error: None, loading: false, collapsed: HashSet::new(), selected: None, menu_path: None, seq: 0, _subs: subs };
+        let mut this = Self { project, oid: None, detail: None, signature: None, error: None, loading: false, collapsed: HashSet::new(), selected: None, menu_path: None, seq: 0, focus: cx.focus_handle(), scroll: ScrollHandle::new(), _subs: subs };
         this.load(oid, cx);
         this
+    }
+
+    /// Opens the file `delta` rows from the selected one, as a preview, and keeps the keys here.
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let entries: Vec<Entry> = d.files.iter().map(|f| Entry { path: f.path.clone(), from: f.old_path.clone(), kind: f.status.clone(), additions: f.additions, deletions: f.deletions }).collect();
+        let rows = changes_list::rows(&entries, changes_list::tree_mode(), &self.collapsed);
+        // (row index, path) of each file in the order they are shown.
+        let files: Vec<(usize, String)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| match row {
+                Row::File { entry, .. } => Some((ix, entries[*entry].path.clone())),
+                _ => None,
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let at = self.selected.as_ref().and_then(|p| files.iter().position(|(_, f)| f == p));
+        let next = match at {
+            Some(i) => (i as isize + delta).clamp(0, files.len() as isize - 1) as usize,
+            None if delta < 0 => files.len() - 1,
+            None => 0,
+        };
+        if at == Some(next) {
+            return;
+        }
+        let (row, path) = files[next].clone();
+        self.selected = Some(path.clone());
+        // The scroll area holds the header, a rule and the files' title before the rows.
+        self.scroll.scroll_to_item(row + 3);
+        self.open_file(path, false, window, cx);
+    }
+
+    fn open_file(&mut self, path: String, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(oid) = self.detail.as_ref().map(|d| d.oid.clone()) else { return };
+        let item = CenterItem::CommitFile { oid, path, diff: true, keep };
+        self.project.update(cx, |p, cx| p.open(item, cx));
+        // Opening focuses the new tab; the list takes the keys back once it has.
+        let focus = self.focus.clone();
+        window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        cx.notify();
     }
 
     /// The open review this commit is the head of: its recorded head, or the tip of a branch
@@ -202,6 +248,21 @@ impl Render for CommitDetails {
         let work_changes = self.project.read(cx).status.as_ref().map(|s| (s.staged.len() + s.unstaged.len(), s.conflicted.len())).unwrap_or((0, 0));
         v_flex()
             .id("commit-details")
+            .key_context("CommitFiles")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if k.modifiers.modified() {
+                    return;
+                }
+                let delta = match k.key.as_str() {
+                    "down" => 1,
+                    "up" => -1,
+                    _ => return,
+                };
+                this.step(delta, window, cx);
+                cx.stop_propagation();
+            }))
             .size_full()
             .bg(c.sidebar)
             .text_color(c.text)
@@ -229,7 +290,7 @@ impl Render for CommitDetails {
                 )
             })
             .child(
-                div().id("commit-scroll").flex_1().min_h_0().overflow_y_scrollbar().child(
+                div().id("commit-scroll").flex_1().min_h_0().relative().overflow_y_scroll().track_scroll(&self.scroll).vertical_scrollbar(&self.scroll).child(
                     v_flex()
                         .p(u(14.))
                         .gap(u(10.))
@@ -361,7 +422,7 @@ impl Render for CommitDetails {
                     Row::File { entry, depth } => {
                         let e = entries[entry].clone();
                         let selected = self.selected.as_deref() == Some(e.path.as_str());
-                        let (p1, p2, oid) = (e.path.clone(), e.path.clone(), oid.clone());
+                        let (p1, p2) = (e.path.clone(), e.path.clone());
                         div()
                             .id(("cfile", ix))
                             .group("file-row")
@@ -369,11 +430,9 @@ impl Render for CommitDetails {
                             .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
                             .child(changes_list::file_row_content(&e, depth, tree, false, selected, cx))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.menu_path = Some(p1.clone())))
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                 this.selected = Some(p2.clone());
-                                let item = CenterItem::CommitFile { oid: oid.clone(), path: p2.clone(), diff: true, keep: ev.click_count() > 1 };
-                                this.project.update(cx, |p, cx| p.open(item, cx));
-                                cx.notify();
+                                this.open_file(p2.clone(), ev.click_count() > 1, window, cx);
                             }))
                             .into_any_element()
                     }
