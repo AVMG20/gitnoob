@@ -412,6 +412,19 @@ mod tests {
         assert!(pick_bundle(&unsigned, true).is_none());
     }
 
+    /// A bundle on disk against the release key: `GITNOOB_VERIFY=<file> cargo test -p
+    /// gitnoob-core --lib update -- --ignored local` (its `.sig` beside it). For checking what CI
+    /// signed before it is published.
+    #[test]
+    #[ignore]
+    fn local_bundle_verifies() {
+        let Some(file) = std::env::var_os("GITNOOB_VERIFY") else { return };
+        let data = std::fs::read(&file).unwrap();
+        let mut sig = file.clone();
+        sig.push(".sig");
+        assert_eq!(verify(&data, &std::fs::read_to_string(sig).unwrap(), PUBLIC_KEY), Ok(()));
+    }
+
     /// Against the real latest release: its bundle for this platform downloads and its signature
     /// matches the release key. `cargo test -p gitnoob-core --lib update -- --ignored`.
     #[test]
