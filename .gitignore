@@ -8,3 +8,4 @@ dist
 .opencode/
 # The bundled magequery, fetched by scripts/magequery.mjs.
 src-tauri/binaries/
+/target/

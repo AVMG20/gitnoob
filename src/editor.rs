@@ -1,0 +1,1270 @@
+//! The code editor of a file tab (gpui-component `EditorState`, tree-sitter highlighting):
+//! conflict-safe autosave through `edit.rs` hashes, "Changed on disk" handling, change bars from
+//! `head_file_diff` with a change card, blame column, go to line, ⌘-click / hover / completion
+//! through `code_nav`. A commit's copy opens read-only. OWNER: work agent.
+use crate::blame::{BlameColumn, BlameEvent};
+use crate::code_nav;
+use crate::diff_find::{FindBar, FindEvent};
+use crate::diff_style::{code_font, code_size, icon, work};
+use crate::project::{Project, ProjectEvent};
+use crate::theme::{u, ui};
+use crate::views::CenterItem;
+use gitnoob_core::diff::FileDiff;
+use gitnoob_core::edit::FileRead;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{
+    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, InputHitArea, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, Position,
+    TabSize,
+};
+use gpui_component::input::{Rope, RopeExt as _};
+use gpui_component::{Sizable as _, h_flex};
+use std::time::Duration;
+
+actions!(file_editor, [SaveNow, NextChange, PreviousChange, GoToLine, CloseCard]);
+
+fn bind_keys(cx: &mut App) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-s", SaveNow, Some("FileEditor")),
+            KeyBinding::new("alt-down", NextChange, Some("FileEditor")),
+            KeyBinding::new("alt-up", PreviousChange, Some("FileEditor")),
+            KeyBinding::new("cmd-g", GoToLine, Some("FileEditor")),
+            KeyBinding::new("escape", CloseCard, Some("FileEditor")),
+            KeyBinding::new("cmd-j", gpui_component::input::GoToDefinition, Some("FileEditor")),
+        ]);
+    });
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Work { path: String },
+    Commit { oid: String, path: String },
+}
+
+impl Source {
+    pub fn path(&self) -> &str {
+        match self {
+            Source::Work { path } | Source::Commit { path, .. } => path,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveState {
+    Saved,
+    Unsaved,
+    Saving,
+    /// The disk moved on while there were edits.
+    Conflict,
+    Failed,
+    ReadOnly,
+}
+
+pub enum EditorEvent {
+    /// The user changed the text (takes a tab out of preview).
+    Edited,
+    /// Save state, caret or facts changed: re-render the header.
+    Changed,
+    /// Open something (⌘-click target, "Show in Diff", blame "Show this file's change").
+    Open(CenterItem),
+}
+
+/// One change against HEAD: new-side lines `start..start+len` (0-based), and the old lines.
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub start: usize,
+    pub len: usize,
+    pub old: Vec<String>,
+    pub kind: ChangeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+pub struct FileEditor {
+    project: Entity<Project>,
+    pub source: Source,
+    pub state: Entity<EditorState>,
+    focus: FocusHandle,
+    pub loaded: bool,
+    pub read: Option<FileRead>,
+    /// Hash of what is on disk as far as this editor knows (what the next save names).
+    base_hash: Option<String>,
+    /// The text last saved or read (to tell edits from loads). A rope shares its chunks with the
+    /// editor's own text, so this costs next to nothing until the text is edited.
+    base: Rope,
+    /// Bumped by every save and every read of the disk: a read that comes back after a newer one
+    /// (or after a save) describes a file that is gone, and is dropped.
+    disk_seq: u64,
+    changes_seq: u64,
+    pub save_state: SaveState,
+    pub save_error: Option<String>,
+    pub readonly_reason: Option<String>,
+    pub missing: bool,
+    save_task: Option<Task<()>>,
+    saving: bool,
+    suppress_change: bool,
+    pub changes: Vec<Change>,
+    bars: Option<GutterDecorationCollection>,
+    ruler: Option<OverviewRulerDecorationCollection>,
+    /// The open change card (index into `changes`).
+    card: Option<usize>,
+    pub blame: Option<Entity<BlameColumn>>,
+    goto: Option<Entity<gpui_component::input::InputState>>,
+    pending_line: Option<u32>,
+    pub caret: (u32, u32),
+    /// What is on disk now, while in conflict.
+    disk: Option<FileRead>,
+    usages: Option<Entity<code_nav::UsagesPopup>>,
+    /// The subscriptions of the find bar, the usages popup, the go-to-line box and the blame
+    /// column: dropped with them, so opening them again and again does not pile up.
+    find_sub: Option<Subscription>,
+    usages_sub: Option<Subscription>,
+    goto_sub: Option<Subscription>,
+    blame_sub: Option<Subscription>,
+    /// The indentation in use, and the user's pick for this file from the header's ⋯ menu.
+    pub indent: TabSize,
+    pub indent_override: Option<TabSize>,
+    /// What `.editorconfig` asks for this file (read once per load).
+    editorconfig: gitnoob_core::editorconfig::Indent,
+    /// The ⌘F bar over the text (drives the editor's own search session).
+    find: Option<Entity<FindBar>>,
+    /// Gray for unused private code, a dotted underline for unused public code.
+    unused: Option<gpui_component::input::TextDecorationCollection>,
+    unused_seq: u64,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<EditorEvent> for FileEditor {}
+
+impl FileEditor {
+    pub fn new(project: Entity<Project>, source: Source, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
+        crate::editor_lang::init();
+        let lang = crate::editor_lang::for_path(source.path());
+        let readonly = matches!(source, Source::Commit { .. });
+        let state = cx.new(|cx| {
+            let mut st = EditorState::new(window, cx)
+                .language(lang)
+                .line_number(true)
+                .folding(true)
+                .indent_guides(true)
+                // ⌘F opens our find bar (`open_find`), not the editor's built-in panel.
+                .searchable(false)
+                .soft_wrap(false)
+                .scroll_beyond_last_line(Some(3))
+                .gutter_decorations_width(px(3.));
+            st.set_readonly(readonly, cx);
+            st
+        });
+        let mut subs = vec![cx.subscribe_in(&state, window, Self::on_editor_event), cx.subscribe_in(&state, window, Self::on_edits)];
+        subs.push(cx.subscribe_in(&project, window, |this, _, ev: &ProjectEvent, window, cx| {
+            if let ProjectEvent::Refreshed(r) = ev {
+                if r.status && matches!(this.source, Source::Work { .. }) {
+                    this.check_disk(window, cx);
+                    this.load_changes(cx);
+                    if let Some(b) = &this.blame {
+                        b.update(cx, |b, cx| b.reload(cx));
+                    }
+                }
+            }
+        }));
+        let focus = state.read(cx).focus_handle(cx);
+        subs.push(cx.on_blur(&focus, window, |this, _, cx| this.save_soon(Duration::ZERO, cx)));
+        let mut this = Self {
+            project,
+            source,
+            state,
+            focus,
+            loaded: false,
+            read: None,
+            base_hash: None,
+            base: Rope::new(),
+            disk_seq: 0,
+            changes_seq: 0,
+            save_state: if readonly { SaveState::ReadOnly } else { SaveState::Saved },
+            save_error: None,
+            readonly_reason: None,
+            missing: false,
+            save_task: None,
+            saving: false,
+            suppress_change: false,
+            changes: Vec::new(),
+            bars: None,
+            ruler: None,
+            card: None,
+            blame: None,
+            goto: None,
+            pending_line: line,
+            caret: (1, 1),
+            disk: None,
+            usages: None,
+            find_sub: None,
+            usages_sub: None,
+            goto_sub: None,
+            blame_sub: None,
+            find: None,
+            indent: TabSize { tab_size: 4, hard_tabs: false },
+            indent_override: None,
+            editorconfig: Default::default(),
+            unused: None,
+            unused_seq: 0,
+            _subs: subs,
+        };
+        code_nav::install(&this.state, this.project.clone(), this.source.path().to_string(), readonly, cx.entity().downgrade(), cx);
+        this.load(window, cx);
+        this
+    }
+
+    pub fn path(&self) -> &str {
+        self.source.path()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        matches!(self.save_state, SaveState::Unsaved | SaveState::Saving | SaveState::Conflict | SaveState::Failed)
+    }
+
+    /// A write is on its way to disk.
+    pub fn is_saving(&self) -> bool {
+        self.saving
+    }
+
+    pub fn unsafe_to_close(&self) -> bool {
+        matches!(self.save_state, SaveState::Conflict | SaveState::Failed)
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.state.read(cx).text().to_string()
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        let task = self.project.read(cx).call(cx, move |s| {
+            let ec = gitnoob_core::commands::indent_config(s, source.path().to_string()).unwrap_or_default();
+            let read = match &source {
+                Source::Work { path } => gitnoob_core::edit::read_file(s, path),
+                Source::Commit { oid, path } => gitnoob_core::diff::file_text(s, path, Some(oid), false).map(|text| FileRead { text, readonly: Some("commit".into()), eol: "lf".into(), ..Default::default() }),
+            };
+            Ok::<_, String>((read, ec))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok((result, ec)) = task.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                this.editorconfig = ec;
+                match result {
+                    Ok(read) => this.apply_read(read, window, cx),
+                    Err(e) => {
+                        this.loaded = true;
+                        this.readonly_reason = Some(e);
+                        this.save_state = SaveState::ReadOnly;
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_read(&mut self, mut read: FileRead, window: &mut Window, cx: &mut Context<Self>) {
+        self.loaded = true;
+        self.missing = read.missing;
+        self.readonly_reason = read.readonly.clone().filter(|r| r != "commit");
+        let readonly = read.readonly.is_some() || read.missing;
+        self.base_hash = (!read.hash.is_empty()).then(|| read.hash.clone());
+        // The text moves into the editor; `read` keeps only the facts (endings, BOM, why
+        // read-only), so a tab holds one copy of its file, not three.
+        let text = std::mem::take(&mut read.text);
+        self.suppress_change = true;
+        let indent = self.resolve_indent(&text, cx);
+        self.indent = indent;
+        // Past 2 MB the file is read-only and only looked at: no syntax tree for it.
+        let plain = read.readonly.as_deref() == Some("large");
+        self.state.update(cx, |s, cx| {
+            if plain {
+                s.set_highlighter("text", cx);
+            }
+            s.set_value(text, window, cx);
+            s.set_readonly(readonly, cx);
+            s.set_tab_size(indent, cx);
+        });
+        self.base = self.state.read(cx).text().clone();
+        self.suppress_change = false;
+        if readonly {
+            self.save_state = SaveState::ReadOnly;
+        }
+        self.read = Some(read);
+        if let Some(line) = self.pending_line.take() {
+            self.go_to_line(line, window, cx);
+        }
+        self.load_changes(cx);
+        self.load_unused(cx);
+        if cfg!(debug_assertions) && self.find.is_none() {
+            if let Ok(q) = std::env::var("GITNOOB_FIND") {
+                self.open_find(window, cx);
+                if let Some(bar) = self.find.clone() {
+                    bar.update(cx, |b, cx| b.set_query(&q, window, cx));
+                }
+            }
+        }
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// What to gray out (`symbols::unused_in`), for the text as saved.
+    fn load_unused(&mut self, cx: &mut Context<Self>) {
+        let Source::Work { path } = self.source.clone() else { return };
+        if self.readonly_reason.is_some() || gitnoob_core::symbols::lang_of(&path).is_none() {
+            return;
+        }
+        let rope = self.state.read(cx).text().clone();
+        self.unused_seq += 1;
+        let seq = self.unused_seq;
+        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::symbols::unused_in(s, &path, Some(&rope.to_string()), None).map(|m| (m, rope)));
+        cx.spawn(async move |this, cx| {
+            let Ok((marks, rope)) = task.await else { return };
+            this.update(cx, |this, cx| {
+                if this.unused_seq != seq || *this.state.read(cx).text() != rope {
+                    return;
+                }
+                let muted = ui(cx).placeholder;
+                let decos: Vec<gpui_component::input::TextDecoration> = marks
+                    .iter()
+                    .map(|m| {
+                        let dim = m.level == "dim";
+                        let (a, b) = if dim { (m.block_from, m.block_to) } else { (m.from, m.to) };
+                        let range = rope.offset_utf16_to_offset(a as usize)..rope.offset_utf16_to_offset(b as usize);
+                        let style = if dim {
+                            HighlightStyle { color: Some(muted), ..Default::default() }
+                        } else {
+                            HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.), color: Some(muted), wavy: false }), ..Default::default() }
+                        };
+                        gpui_component::input::TextDecoration::new(range, style)
+                    })
+                    .collect();
+                match &this.unused {
+                    Some(c) => c.set(decos, cx),
+                    None => this.unused = Some(this.state.update(cx, |s, cx| s.create_decorations_collection(decos, cx))),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_editor_event(&mut self, state: &Entity<EditorState>, ev: &InputEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Change => {
+                if self.find.is_some() {
+                    self.sync_find_count(cx);
+                }
+                if self.suppress_change || self.save_state == SaveState::ReadOnly {
+                    return;
+                }
+                if *state.read(cx).text() == self.base && self.save_state != SaveState::Conflict {
+                    self.save_state = SaveState::Saved;
+                    cx.emit(EditorEvent::Changed);
+                    return;
+                }
+                if self.save_state != SaveState::Conflict {
+                    self.save_state = SaveState::Unsaved;
+                }
+                cx.emit(EditorEvent::Edited);
+                cx.emit(EditorEvent::Changed);
+                self.save_soon(Duration::from_millis(800), cx);
+            }
+            _ => {}
+        }
+        self.update_caret(cx);
+    }
+
+    // --- indentation -----------------------------------------------------------------------
+
+    /// The file's indentation: the user's pick for this file, then `.editorconfig`, then the
+    /// file's own leading whitespace, then Settings → Editor (Spaces / Tabs), then the language.
+    fn resolve_indent(&self, text: &str, cx: &App) -> TabSize {
+        if let Some(t) = self.indent_override {
+            return t;
+        }
+        let g = &crate::state::config(cx).global;
+        let ec = &self.editorconfig;
+        let lang = crate::editor_lang::for_path(self.path());
+        let lang_tabs = matches!(lang, "go") || self.path().rsplit('/').next().is_some_and(|n| n == "Makefile" || n.ends_with(".mk"));
+        let lang_size = if matches!(lang, "javascript" | "typescript" | "tsx" | "json" | "yaml" | "html" | "css" | "vue" | "ruby" | "markdown") { 2 } else { 4 };
+        let detected = detect_indent(text);
+        let tabs = match ec.style.as_deref() {
+            Some("tab") => true,
+            Some("space") => false,
+            _ => match detected {
+                Some(d) => d.hard_tabs,
+                None => match g.indent_style.as_str() {
+                    "tabs" => true,
+                    "spaces" => false,
+                    _ => lang_tabs,
+                },
+            },
+        };
+        let size = if tabs {
+            ec.tab_width.or(ec.size).map(|n| n as usize).unwrap_or(g.tab_width.max(1) as usize)
+        } else {
+            ec.size.map(|n| n as usize).or(detected.filter(|d| !d.hard_tabs).map(|d| d.tab_size)).unwrap_or(if g.indent_style == "spaces" { g.indent_size.max(1) as usize } else { lang_size })
+        };
+        TabSize { tab_size: size.clamp(1, 16), hard_tabs: tabs }
+    }
+
+    /// The header's ⋯ menu: indent this file with `pick` (None = back to automatic).
+    pub fn set_indent_override(&mut self, pick: Option<TabSize>, cx: &mut Context<Self>) {
+        self.indent_override = pick;
+        let text = self.text(cx);
+        let indent = self.resolve_indent(&text, cx);
+        self.indent = indent;
+        self.state.update(cx, |s, cx| s.set_tab_size(indent, cx));
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    // --- find (⌘F) ------------------------------------------------------------------------------
+
+    /// Open (or re-focus) the find bar; a selection on one line becomes the query.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = {
+            let st = self.state.read(cx);
+            let r = st.selected_range();
+            let t = st.text().slice(r).to_string();
+            (!t.is_empty() && !t.contains('\n')).then_some(t)
+        };
+        if self.find.is_none() {
+            let bar = cx.new(|cx| FindBar::new("Find in file", window, cx).with_toggles());
+            let sub = cx.subscribe_in(&bar, window, |this, bar, ev: &FindEvent, window, cx| match ev {
+                FindEvent::Query(q) => {
+                    let opts = bar.read(cx).options();
+                    let q = q.clone();
+                    this.state.update(cx, |s, cx| {
+                        s.set_search_whole_word(opts.word, cx);
+                        s.set_search_query(q, !opts.case, cx);
+                        // Reveal the first match from the top of the view without moving past it.
+                        if s.previous_search_match(cx).is_some() {
+                            s.next_search_match(cx);
+                        }
+                    });
+                    this.sync_find_count(cx);
+                }
+                FindEvent::Next | FindEvent::Previous => {
+                    let next = matches!(ev, FindEvent::Next);
+                    this.state.update(cx, |s, cx| if next { s.next_search_match(cx) } else { s.previous_search_match(cx) });
+                    this.sync_find_count(cx);
+                }
+                FindEvent::Close => this.close_find(true, window, cx),
+            });
+            self.find_sub = Some(sub);
+            self.find = Some(bar);
+        }
+        if let Some(bar) = self.find.clone() {
+            if let Some(q) = selected {
+                bar.update(cx, |b, cx| b.set_query(&q, window, cx));
+            } else {
+                // Highlight the kept query again.
+                let (q, opts) = { let b = bar.read(cx); (b.query(cx), b.options()) };
+                if !q.is_empty() {
+                    self.state.update(cx, |s, cx| s.set_search_query(q, !opts.case, cx));
+                    self.sync_find_count(cx);
+                }
+            }
+            FindBar::focus_query(&bar, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Close the bar; `select` leaves the current match selected (Esc), like Zed.
+    fn close_find(&mut self, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_none() {
+            return;
+        }
+        self.find_sub = None;
+        self.state.update(cx, |s, cx| {
+            let m = &s.search_session().matcher;
+            let current = if select { m.current().and_then(|i| m.matched_ranges().get(i).cloned()) } else { None };
+            s.close_search(cx);
+            if let Some(r) = current {
+                s.set_selected_range(r, cx);
+            }
+        });
+        let f = self.state.read(cx).focus_handle(cx);
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    fn sync_find_count(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = self.find.clone() else { return };
+        let (has_query, count) = {
+            let session = self.state.read(cx).search_session();
+            let m = &session.matcher;
+            (!session.query.is_empty(), (m.current().unwrap_or(0), m.len()))
+        };
+        bar.update(cx, |b, cx| b.set_count(has_query.then_some(count), cx));
+    }
+
+    /// A completion accepted a project class (PHP) or item (Rust): add the `use` line it needs,
+    /// as the Vue app's `addImport` does.
+    fn on_edits(&mut self, state: &Entity<EditorState>, ev: &gpui_component::input::InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suppress_change || self.save_state == SaveState::ReadOnly {
+            return;
+        }
+        let [(edit, rope)] = ev.edits() else { return };
+        if edit.new_end_byte <= edit.start_byte + 1 || edit.new_end_byte > rope.len() {
+            return;
+        }
+        let inserted = rope.slice(edit.start_byte..edit.new_end_byte).to_string();
+        let Some(class_path) = code_nav::offered(self.path(), &inserted) else { return };
+        let path = self.path().to_string();
+        let text = rope.to_string();
+        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::commands::complete_import(s, path, text, class_path, inserted));
+        let state = state.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Some(insert)) = task.await else { return };
+            state
+                .update_in(cx, |st, window, cx| {
+                    let rope = st.text().clone();
+                    let at = rope.offset_utf16_to_offset(insert.offset as usize);
+                    if at > rope.len() {
+                        return;
+                    }
+                    // Insert at `at` and put the selection back where it was (shifted).
+                    let sel = st.selected_range();
+                    let n = insert.text.len();
+                    let shift = |o: usize| if o >= at { o + n } else { o };
+                    st.set_selected_range(at..at, cx);
+                    st.insert(insert.text.clone(), window, cx);
+                    st.set_selected_range(shift(sel.start)..shift(sel.end), cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn update_caret(&mut self, cx: &mut Context<Self>) {
+        let p = self.state.read(cx).cursor_position();
+        let caret = (p.line + 1, p.character + 1);
+        if caret != self.caret {
+            self.caret = caret;
+            cx.emit(EditorEvent::Changed);
+        }
+    }
+
+    /// Saves after `delay` (replacing a pending save).
+    pub fn save_soon(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if self.save_state != SaveState::Unsaved {
+            return;
+        }
+        self.save_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            this.update(cx, |this, cx| this.save(cx)).ok();
+        }));
+    }
+
+    /// Writes now if there is anything to write (closing the tab, leaving it).
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving || self.save_state != SaveState::Unsaved {
+            return;
+        }
+        let Source::Work { path } = self.source.clone() else { return };
+        let rope = self.state.read(cx).text().clone();
+        let expected = self.base_hash.clone();
+        let shape = if self.missing { self.read.as_ref().map(|r| (r.eol == "crlf", r.bom)) } else { None };
+        self.saving = true;
+        self.disk_seq += 1;
+        self.save_state = SaveState::Saving;
+        cx.emit(EditorEvent::Changed);
+        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::edit::write_file(s, &path, &rope.to_string(), expected.as_deref(), shape).map(|h| (h, rope)));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                this.disk_seq += 1;
+                match result {
+                    Ok((hash, rope)) => {
+                        this.base_hash = Some(hash);
+                        this.missing = false;
+                        this.base = rope;
+                        this.save_error = None;
+                        if *this.state.read(cx).text() == this.base {
+                            this.save_state = SaveState::Saved;
+                            this.load_unused(cx);
+                        } else {
+                            this.save_state = SaveState::Unsaved;
+                            this.save_soon(Duration::from_millis(800), cx);
+                        }
+                    }
+                    Err(e) if e.trim_start_matches("Error: ").starts_with("Conflict") => {
+                        this.save_state = SaveState::Conflict;
+                    }
+                    Err(e) => {
+                        this.save_state = SaveState::Failed;
+                        this.save_error = Some(e);
+                    }
+                }
+                cx.emit(EditorEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Edits that could not be saved are dropped (the tab closes anyway).
+    pub fn forget_edits(&mut self) {
+        self.save_state = SaveState::Saved;
+        self.save_task = None;
+    }
+
+    /// The watcher saw the work tree change: read the file again and compare hashes.
+    fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || !self.loaded {
+            return;
+        }
+        let Source::Work { path } = self.source.clone() else { return };
+        self.disk_seq += 1;
+        let seq = self.disk_seq;
+        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::edit::read_file(s, &path));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(read) = task.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                // A save or a newer read since: this read may show the file before that save.
+                if this.saving || this.disk_seq != seq {
+                    return;
+                }
+                let same = (read.missing && this.missing) || (!read.hash.is_empty() && this.base_hash.as_deref() == Some(read.hash.as_str()));
+                if same {
+                    if this.save_state == SaveState::Conflict {
+                        this.save_state = SaveState::Unsaved;
+                        this.save_soon(Duration::from_millis(100), cx);
+                        cx.emit(EditorEvent::Changed);
+                    }
+                    return;
+                }
+                let dirty = matches!(this.save_state, SaveState::Unsaved | SaveState::Conflict | SaveState::Failed);
+                if dirty {
+                    this.save_state = SaveState::Conflict;
+                    this.save_task = None;
+                    this.disk = Some(read);
+                    cx.emit(EditorEvent::Changed);
+                    cx.notify();
+                } else {
+                    // Nothing typed: take theirs quietly, caret kept.
+                    let caret = this.state.read(cx).cursor_position();
+                    this.apply_read(read, window, cx);
+                    this.state.update(cx, |s, cx| s.set_cursor_position(caret, window, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        if let Some(disk) = self.disk.take() {
+            self.base_hash = (!disk.hash.is_empty()).then_some(disk.hash);
+            self.missing = disk.missing;
+        }
+        self.save_state = SaveState::Unsaved;
+        self.save(cx);
+    }
+
+    /// "Changed on disk" → Compare: pick, difference by difference, then save the result over
+    /// the disk's version.
+    fn compare_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(disk), Source::Work { path }) = (self.disk.clone(), self.source.clone()) else { return };
+        let mine = self.text(cx);
+        let weak = cx.entity().downgrade();
+        crate::conflict_dialogs::open_compare(
+            &path,
+            mine,
+            disk.text,
+            move |merged, window, cx| {
+                weak.update(cx, |this, cx| this.accept_merged(merged, window, cx)).ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn accept_merged(&mut self, merged: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(disk) = self.disk.take() {
+            self.base_hash = (!disk.hash.is_empty()).then_some(disk.hash);
+            self.missing = disk.missing;
+        }
+        self.suppress_change = true;
+        self.state.update(cx, |s, cx| s.set_value(merged, window, cx));
+        self.suppress_change = false;
+        self.save_state = SaveState::Unsaved;
+        self.save(cx);
+    }
+
+    fn take_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(disk) = self.disk.take() {
+            self.save_state = SaveState::Saved;
+            self.apply_read(disk, window, cx);
+        }
+    }
+
+    // --- change bars ------------------------------------------------------------------------
+
+    pub fn load_changes(&mut self, cx: &mut Context<Self>) {
+        let Source::Work { path } = self.source.clone() else { return };
+        if self.readonly_reason.is_some() {
+            return;
+        }
+        self.changes_seq += 1;
+        let seq = self.changes_seq;
+        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::diff::head_file_diff(s, &path).map(|d| changes_of(&d)));
+        cx.spawn(async move |this, cx| {
+            let Ok(changes) = task.await else { return };
+            this.update(cx, |this, cx| {
+                if this.changes_seq == seq {
+                    this.set_changes(changes, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        let w = work(cx);
+        let accent = ui(cx).accent;
+        let rope = self.state.read(cx).text().clone();
+        let lines = rope.lines_len().max(1);
+        let line_range = |start: usize, len: usize| {
+            let s = start.min(lines - 1);
+            let e = (start + len.max(1) - 1).min(lines - 1);
+            let a = rope.line_start_offset(s);
+            let b = rope.line_end_offset(e);
+            a..b.max(a)
+        };
+        let mut bars = Vec::new();
+        let mut marks = Vec::new();
+        for ch in &changes {
+            let (color, range) = match ch.kind {
+                ChangeKind::Added => (w.added, line_range(ch.start, ch.len)),
+                ChangeKind::Modified => (accent, line_range(ch.start, ch.len)),
+                ChangeKind::Deleted => {
+                    let at = rope.line_start_offset(ch.start.min(lines - 1));
+                    (w.removed, at..at)
+                }
+            };
+            bars.push(GutterDecoration::new(range.clone()).with_color(color));
+            marks.push(OverviewRulerDecoration::new(range).with_lane(OverviewRulerLane::Left).with_color(color));
+        }
+        match &self.bars {
+            Some(c) => c.set(bars, cx),
+            None => self.bars = Some(self.state.update(cx, |s, cx| s.create_gutter_decorations_collection(bars, cx))),
+        }
+        match &self.ruler {
+            Some(c) => c.set(marks, cx),
+            None => self.ruler = Some(self.state.update(cx, |s, cx| s.create_overview_ruler_decorations_collection(marks, cx))),
+        }
+        // A card whose change went away closes.
+        if let Some(i) = self.card {
+            let old = self.changes.get(i).map(|c| (c.start, c.len));
+            self.card = changes.iter().position(|c| Some((c.start, c.len)) == old);
+        }
+        self.changes = changes;
+        cx.notify();
+    }
+
+    fn current_line(&self, cx: &App) -> usize {
+        self.state.read(cx).cursor_position().line as usize
+    }
+
+    fn step_change(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_empty() {
+            return;
+        }
+        let line = self.card.map(|i| self.changes[i].start).unwrap_or_else(|| self.current_line(cx));
+        let n = self.changes.len();
+        let next = if by > 0 {
+            self.changes.iter().position(|c| c.start > line).unwrap_or(0)
+        } else {
+            self.changes.iter().rposition(|c| c.start < line).unwrap_or(n - 1)
+        };
+        let start = self.changes[next].start as u32;
+        self.go_to_line(start + 1, window, cx);
+        if self.card.is_some() {
+            self.card = Some(next);
+        }
+        cx.notify();
+    }
+
+    /// Opens the change card for the change covering `row` (0-based).
+    fn open_card_at(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.card = self.changes.iter().position(|c| row >= c.start && row < c.start + c.len.max(1));
+        cx.notify();
+    }
+
+    fn revert_change(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ch) = self.changes.get(i).cloned() else { return };
+        if self.is_dirty() {
+            self.save_state = SaveState::Unsaved;
+            self.save(cx);
+            self.project.update(cx, |p, cx| p.notify(crate::views::Notice::info("Saved your edits first. Open the change again"), cx));
+            self.card = None;
+            return;
+        }
+        self.state.update(cx, |s, cx| {
+            let rope = s.text().clone();
+            let lines = rope.lines_len();
+            let total = rope.len();
+            // The lines this change covers now, newline included (except at the very end).
+            let start = if ch.start >= lines { total } else { rope.line_start_offset(ch.start) };
+            let end = if ch.kind == ChangeKind::Deleted { start } else if ch.start + ch.len >= lines { total } else { rope.line_start_offset(ch.start + ch.len) };
+            let mut text = ch.old.join("\n");
+            if !ch.old.is_empty() && (end < total || ch.kind == ChangeKind::Deleted) {
+                text.push('\n');
+            }
+            s.set_selected_range(start..end, cx);
+            s.replace(text, window, cx);
+        });
+        self.card = None;
+        cx.notify();
+    }
+
+    fn stage_change(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(ch) = self.changes.get(i).cloned() else { return };
+        let Source::Work { path } = self.source.clone() else { return };
+        self.save(cx);
+        let (lo, hi) = (ch.start as u32 + 1, (ch.start + ch.len) as u32);
+        self.card = None;
+        self.project.update(cx, |p, cx| {
+            p.op(
+                "Staging…",
+                move |s| {
+                    let diff = gitnoob_core::diff::working_file_diff(s, &path, gitnoob_core::diff::Side::Unstaged)?;
+                    // The unstaged blocks that touch these new-side lines, picked line by line.
+                    for (hunk, h) in diff.hunks.iter().enumerate() {
+                        let mut lines = gitnoob_core::work::Lines::default();
+                        let mut i = 0;
+                        while i < h.lines.len() {
+                            if !matches!(h.lines[i].origin, '+' | '-') {
+                                i += 1;
+                                continue;
+                            }
+                            let (mut added, mut removed) = (Vec::new(), Vec::new());
+                            while i < h.lines.len() && matches!(h.lines[i].origin, '+' | '-') {
+                                let l = &h.lines[i];
+                                if l.origin == '+' {
+                                    added.extend(l.new_lineno);
+                                } else {
+                                    removed.extend(l.old_lineno);
+                                }
+                                i += 1;
+                            }
+                            let at = h.lines.get(i).and_then(|l| l.new_lineno).unwrap_or(u32::MAX);
+                            let hit = added.iter().any(|&n| n >= lo && n <= hi.max(lo)) || (added.is_empty() && (at == lo || at == hi + 1));
+                            if hit {
+                                lines.added.extend(added);
+                                lines.removed.extend(removed);
+                            }
+                        }
+                        if !lines.added.is_empty() || !lines.removed.is_empty() {
+                            return gitnoob_core::work::apply_hunk(s, &path, hunk, gitnoob_core::work::HunkAction::Stage, Some(lines));
+                        }
+                    }
+                    Err("That change is staged already".into())
+                },
+                |_, _, _| {},
+                cx,
+            )
+        });
+    }
+
+    // --- navigation -------------------------------------------------------------------------
+
+    /// Acts on what a ⌘-click (or ⌘J) resolved to.
+    pub fn navigate(&mut self, nav: code_nav::Nav, window: &mut Window, cx: &mut Context<Self>) {
+        match nav {
+            code_nav::Nav::One(t, note) => {
+                if let Some(n) = note {
+                    self.project.update(cx, |p, cx| p.notify(crate::views::Notice::info(n), cx));
+                }
+                cx.emit(EditorEvent::Open(CenterItem::Jump { path: t.path, line: Some(t.line) }));
+            }
+            code_nav::Nav::Note(n) => self.project.update(cx, |p, cx| p.notify(crate::views::Notice::info(n), cx)),
+            code_nav::Nav::Many { title, targets, possible, note } => {
+                if let Some(n) = note {
+                    self.project.update(cx, |p, cx| p.notify(crate::views::Notice::info(n), cx));
+                }
+                let popup = cx.new(|cx| code_nav::UsagesPopup::new(title, targets, possible, cx));
+                let sub = cx.subscribe_in(&popup, window, |this, _, ev: &code_nav::UsagesEvent, window, cx| {
+                    match ev {
+                        code_nav::UsagesEvent::Open(t) => cx.emit(EditorEvent::Open(CenterItem::Jump { path: t.path.clone(), line: Some(t.line) })),
+                        code_nav::UsagesEvent::Dismiss => this.focus_editor(window, cx),
+                    }
+                    this.usages = None;
+                    this.usages_sub = None;
+                    cx.notify();
+                });
+                self.usages_sub = Some(sub);
+                let f = popup.read(cx).focus.clone();
+                window.focus(&f, cx);
+                self.usages = Some(popup);
+                cx.notify();
+            }
+        }
+    }
+
+    // --- go to line --------------------------------------------------------------------------
+
+    pub fn go_to_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.loaded {
+            self.pending_line = Some(line);
+            return;
+        }
+        let line = line.saturating_sub(1);
+        self.state.update(cx, |s, cx| s.set_cursor_position(Position::new(line, 0), window, cx));
+        self.update_caret(cx);
+    }
+
+    pub fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| gpui_component::input::InputState::new(window, cx).placeholder("Line number"));
+        let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                let v: String = input.read(cx).value().trim().to_string();
+                let line = v.split(':').next().and_then(|l| l.parse::<u32>().ok());
+                this.goto = None;
+                this.goto_sub = None;
+                if let Some(l) = line {
+                    this.go_to_line(l, window, cx);
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                this.goto = None;
+                this.goto_sub = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        self.goto_sub = Some(sub);
+        self.goto = Some(input.clone());
+        cx.on_next_frame(window, move |_, window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
+        cx.notify();
+    }
+
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    // --- blame --------------------------------------------------------------------------------
+
+    pub fn set_blame(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on == self.blame.is_some() {
+            return;
+        }
+        if on {
+            let at = match &self.source {
+                Source::Commit { oid, .. } => Some(oid.clone()),
+                Source::Work { .. } => None,
+            };
+            let col = cx.new(|cx| BlameColumn::new(self.project.clone(), self.path().to_string(), at, self.state.clone(), window, cx));
+            let sub = cx.subscribe_in(&col, window, |this, _, ev: &BlameEvent, window, cx| match ev {
+                BlameEvent::Open(item) => cx.emit(EditorEvent::Open(item.clone())),
+                BlameEvent::Close => {
+                    this.blame = None;
+                    this.blame_sub = None;
+                    this.state.update(cx, |s, cx| s.set_folding(true, window, cx));
+                    cx.emit(EditorEvent::Changed);
+                    cx.notify();
+                }
+            });
+            self.blame_sub = Some(sub);
+            // Folding hides rows and the column reads rows as lines.
+            self.state.update(cx, |s, cx| s.set_folding(false, window, cx));
+            self.blame = Some(col);
+        } else {
+            self.blame = None;
+            self.blame_sub = None;
+            self.state.update(cx, |s, cx| s.set_folding(true, window, cx));
+        }
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    fn on_gutter_click(&mut self, ev: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let hit = self.state.read(cx).hit_test(ev.position);
+        if let Some(hit) = hit {
+            if let (InputHitArea::Gutter { column: Some(col), .. }, Some(row)) = (hit.area, hit.row) {
+                if matches!(col, gpui_component::input::GutterColumn::Decorations) {
+                    self.open_card_at(row, cx);
+                }
+            }
+        }
+    }
+
+    fn render_card(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = ui(cx);
+        let w = work(cx);
+        let ch = &self.changes[i];
+        let editable = matches!(self.source, Source::Work { .. }) && self.save_state != SaveState::ReadOnly;
+        let n = self.changes.len();
+        let old_text = ch.old.join("\n");
+        let kind = match ch.kind {
+            ChangeKind::Added => "Added lines",
+            ChangeKind::Modified => "Changed lines",
+            ChangeKind::Deleted => "Deleted lines",
+        };
+        let start = ch.start as u32 + 1;
+        let path = self.path().to_string();
+        div()
+            .id("change-card")
+            .w(u(520.))
+            .max_w_full()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(c.border)
+            .bg(c.popover)
+            .shadow_lg()
+            .text_size(u(13.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .h(u(36.))
+                    .px(u(10.))
+                    .gap(u(6.))
+                    .border_b_1()
+                    .border_color(c.border)
+                    .child(div().text_color(c.muted).child(format!("Change {} of {n} · {kind}", i + 1)))
+                    .child(div().flex_1())
+                    .child(Button::new("card-prev").icon(icon("chevron-up")).ghost().xsmall().tooltip("Previous change (⌥↑)").on_click(cx.listener(|this, _, window, cx| this.step_change(-1, window, cx))))
+                    .child(Button::new("card-next").icon(icon("chevron-down")).ghost().xsmall().tooltip("Next change (⌥↓)").on_click(cx.listener(|this, _, window, cx| this.step_change(1, window, cx))))
+                    .child(Button::new("card-close").icon(gpui_component::IconName::Close).ghost().xsmall().on_click(cx.listener(|this, _, _, cx| {
+                        this.card = None;
+                        cx.notify();
+                    }))),
+            )
+            .when(!ch.old.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("card-old")
+                        .max_h(u(220.))
+                        .overflow_y_scroll()
+                        .bg(w.removed_bg)
+                        .px(u(10.))
+                        .py(u(6.))
+                        .font_family(code_font(cx))
+                        .text_size(code_size(cx))
+                        .children(ch.old.iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { crate::diff_model::expand_tabs(l) }))),
+                )
+            })
+            .when(ch.old.is_empty(), |d| d.child(div().px(u(10.)).py(u(8.)).text_color(c.muted).child("New lines: nothing was here at the last commit.")))
+            .child(
+                h_flex()
+                    .p(u(8.))
+                    .gap(u(6.))
+                    .border_t_1()
+                    .border_color(c.border)
+                    .when(editable, |d| {
+                        d.child(Button::new("card-revert").label("Revert").icon(icon("undo-2")).small().on_click(cx.listener(move |this, _, window, cx| this.revert_change(i, window, cx))))
+                            .child(Button::new("card-stage").label("Stage this change").icon(icon("plus")).small().on_click(cx.listener(move |this, _, _, cx| this.stage_change(i, cx))))
+                    })
+                    .when(!old_text.is_empty(), |d| {
+                        d.child(Button::new("card-copy").label("Copy old text").ghost().small().on_click(move |_, _, cx| crate::graph_util::copy(old_text.clone(), cx)))
+                    })
+                    .child(div().flex_1())
+                    .child(Button::new("card-diff").label("Show in Diff").ghost().small().on_click(cx.listener(move |this, _, _, cx| {
+                        this.card = None;
+                        let staged = this.project.read(cx).status.as_ref().is_some_and(|s| !s.unstaged.iter().any(|e| e.path == path) && s.staged.iter().any(|e| e.path == path));
+                        cx.emit(EditorEvent::Open(CenterItem::WorkFile { path: path.clone(), diff: true, staged, line: Some(start), keep: false }));
+                    }))),
+            )
+    }
+}
+
+/// Indentation from the file's own leading whitespace (the commonest step); `None` when the
+/// file has no indented lines to go by.
+fn detect_indent(text: &str) -> Option<TabSize> {
+    let mut tabs = 0;
+    let mut counts = [0usize; 9];
+    let mut prev = 0usize;
+    for line in text.lines().take(2000) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with('\t') {
+            tabs += 1;
+            continue;
+        }
+        let n = line.len() - line.trim_start_matches(' ').len();
+        let step = n.abs_diff(prev);
+        if (1..=8).contains(&step) {
+            counts[step] += 1;
+        }
+        prev = n;
+    }
+    let spaces: usize = counts.iter().sum();
+    if tabs == 0 && spaces == 0 {
+        return None;
+    }
+    if tabs > spaces {
+        return Some(TabSize { tab_size: 4, hard_tabs: true });
+    }
+    let best = (2..=8).max_by_key(|&s| counts[s]).filter(|&s| counts[s] > 0)?;
+    Some(TabSize { tab_size: best, hard_tabs: false })
+}
+
+/// The changes against HEAD as runs of new-side lines.
+pub fn changes_of(diff: &FileDiff) -> Vec<Change> {
+    let mut out = Vec::new();
+    for h in &diff.hunks {
+        let mut i = 0;
+        let lines = &h.lines;
+        while i < lines.len() {
+            if !matches!(lines[i].origin, '+' | '-') {
+                i += 1;
+                continue;
+            }
+            let mut old = Vec::new();
+            let mut added = Vec::new();
+            // The new-side line this block starts at: the next line with a new number.
+            let mut start_new: Option<u32> = None;
+            while i < lines.len() && matches!(lines[i].origin, '+' | '-') {
+                match lines[i].origin {
+                    '-' => old.push(lines[i].content.trim_end_matches(['\n', '\r']).to_string()),
+                    _ => {
+                        added.push(lines[i].new_lineno.unwrap_or(0));
+                        start_new = start_new.or(lines[i].new_lineno);
+                    }
+                }
+                i += 1;
+            }
+            let start = match start_new {
+                Some(n) => n as usize - 1,
+                None => lines.get(i).and_then(|l| l.new_lineno).map(|n| n as usize - 1).unwrap_or_else(|| lines.iter().filter_map(|l| l.new_lineno).max().unwrap_or(0) as usize),
+            };
+            let kind = if added.is_empty() {
+                ChangeKind::Deleted
+            } else if old.is_empty() {
+                ChangeKind::Added
+            } else {
+                ChangeKind::Modified
+            };
+            out.push(Change { start, len: added.len(), old, kind });
+        }
+    }
+    out
+}
+
+impl Focusable for FileEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for FileEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = ui(cx);
+        let w = work(cx);
+        let conflict = self.save_state == SaveState::Conflict;
+        let deleted = self.disk.as_ref().is_some_and(|d| d.missing);
+        let blame_w = self.blame.as_ref().map(|_| crate::blame::WIDTH).unwrap_or(0.);
+        let note: Option<SharedString> = self.readonly_reason.as_deref().map(|r| {
+            match r {
+                "binary" => "A binary file: shown read-only.",
+                "lfs" => "A Git LFS pointer: shown read-only.",
+                "encoding" => "Not UTF-8: shown read-only.",
+                "large" => "Over 2 MB: shown read-only.",
+                "endings" => "This file mixes CRLF and LF line endings: shown read-only, so saving cannot change lines nobody touched.",
+                "dependency" => "A dependency: read-only.",
+                other => other,
+            }
+            .into()
+        });
+        let note = note.or_else(|| self.missing.then(|| SharedString::from("Deleted on disk. What is shown is what it held.")));
+        div()
+            .id("file-editor")
+            .key_context("FileEditor")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c.bg)
+            .on_action(cx.listener(|this, _: &SaveNow, _, cx| {
+                if this.save_state == SaveState::Unsaved {
+                    this.save(cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextChange, window, cx| this.step_change(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousChange, window, cx| this.step_change(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto(window, cx)))
+            .on_action(cx.listener(|this, _: &gpui_component::input::Search, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseCard, window, cx| {
+                if this.find.is_some() {
+                    this.close_find(false, window, cx);
+                } else if this.card.take().is_some() || this.goto.take().is_some() {
+                    this.goto_sub = None;
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .when(conflict, |d| {
+                d.child(
+                    h_flex()
+                        .flex_none()
+                        .h(u(40.))
+                        .px(u(12.))
+                        .gap(u(8.))
+                        .bg(crate::graph_util::with_alpha(w.warning, 0.12))
+                        .border_b_1()
+                        .border_color(c.border)
+                        .text_size(u(13.))
+                        .child(icon("triangle-alert").size(u(14.)).text_color(w.warning))
+                        .child(div().flex_1().child(if deleted { "Deleted on disk while you were editing it." } else { "Changed on disk while you were editing it." }))
+                        .when(!deleted, |d| d.child(Button::new("compare-disk").label("Compare…").small().on_click(cx.listener(|this, _, window, cx| this.compare_disk(window, cx)))))
+                        .child(Button::new("keep-mine").label("Keep mine").small().on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))))
+                        .child(Button::new("take-theirs").label("Take theirs").small().on_click(cx.listener(|this, _, window, cx| this.take_theirs(window, cx)))),
+                )
+            })
+            .children(self.find.clone().map(|f| div().font_family({ let app: &App = cx; gpui_component::ActiveTheme::theme(app).font_family.clone() }).child(f)))
+            .when_some(note, |d, n| d.child(div().flex_none().px(u(12.)).py(u(6.)).border_b_1().border_color(c.border).bg(w.recessed).text_size(u(12.5)).text_color(c.muted).child(n)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .left(px(blame_w))
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_gutter_click))
+                            .child(Editor::new(&self.state).appearance(false).font_family(code_font(cx)).text_size(code_size(cx)).size_full()),
+                    )
+                    .children(self.blame.clone().map(|b| div().absolute().top_0().bottom_0().left_0().w(px(blame_w)).child(b)))
+                    .when_some(self.card.filter(|&i| i < self.changes.len()), |d, i| d.child(div().absolute().top(u(12.)).left(px(blame_w + 60.)).right(u(24.)).child(self.render_card(i, cx))))
+                    .when_some(self.usages.clone(), |d, popup| d.child(div().absolute().top(u(40.)).left_0().right_0().flex().justify_center().child(popup)))
+                    .when_some(self.goto.clone(), |d, input| {
+                        d.child(
+                            div().absolute().top(u(10.)).right(u(24.)).w(u(220.)).p(u(6.)).rounded(px(6.)).bg(c.popover).border_1().border_color(c.border).shadow_lg().child(
+                                h_flex().gap(u(6.)).text_size(u(13.)).child(div().text_color(c.muted).child("Line")).child(gpui_component::input::Input::new(&input).small()),
+                            ),
+                        )
+                    }),
+            )
+    }
+}

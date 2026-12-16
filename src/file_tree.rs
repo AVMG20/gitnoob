@@ -1,0 +1,1098 @@
+//! Files tree (port of FileTree / useFileTree / useFileOps / fileTreeRows): the work tree as a
+//! lazy tree, status colours, ignored files dimmed, new / rename / duplicate / move (drag onto a
+//! folder) / cut-copy-paste / trash / stop tracking / ignore, file and folder history, blame,
+//! files dropped in from the Finder, multi-select (⌘ / ⇧ click), filter, reveal.
+use crate::actions::*;
+use crate::assets::Lucide;
+use crate::ops;
+use crate::project::{Project, ProjectEvent};
+use crate::shell_dialogs::{Prompt, confirm, copy, prompt};
+use crate::shell_menu;
+use crate::shell_store;
+use crate::shell_widgets::icon_button;
+use crate::state;
+use crate::theme::{u, ui};
+use crate::views::CenterItem;
+use gitnoob_core::commands as cmd;
+use gitnoob_core::files::Entry;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{Icon, IconName, h_flex, v_flex};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+const INDENT: f32 = 14.;
+
+/// Drag payload: files / folders from the tree.
+#[derive(Clone, Debug)]
+pub struct DragPaths(pub Vec<String>);
+
+#[derive(Clone)]
+struct Row {
+    path: String,
+    name: SharedString,
+    depth: usize,
+    dir: bool,
+    open: bool,
+    ignored: bool,
+    loading: bool,
+    /// Gone from disk but still in git: put back from the status, struck through.
+    deleted: bool,
+    /// Matched character positions in `name` (filter).
+    positions: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Clip {
+    Cut,
+    Copy,
+}
+
+pub struct FileTree {
+    project: Entity<Project>,
+    /// What each folder holds, as last read. Only open folders are kept (and read again) after a
+    /// refresh, so a long session does not keep every folder ever opened.
+    children: HashMap<String, Arc<Vec<Entry>>>,
+    loading: HashSet<String>,
+    open: BTreeSet<String>,
+    rows: Arc<Vec<Row>>,
+    /// Each row's depth, for the indent guide of the cursor's block.
+    depths: Arc<Vec<usize>>,
+    selected: BTreeSet<String>,
+    cursor: Option<String>,
+    anchor: Option<String>,
+    clip: Option<(Clip, Vec<String>)>,
+    filter: Entity<InputState>,
+    query: String,
+    found: Option<Vec<gitnoob_core::files::Found>>,
+    generation: u64,
+    /// The colour of each changed path and of every folder above one (see [`shared_status`]).
+    status: HashMap<String, &'static str>,
+    /// The status these colours were worked out from.
+    status_of: Option<Arc<gitnoob_core::refs::WorkingStatus>>,
+    /// Deleted files by folder: not on disk, so the listing leaves them out.
+    deleted: HashMap<String, Vec<String>>,
+    focus_handle: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl FileTree {
+    pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file…"));
+        let subs = vec![
+            cx.subscribe(&project, |this, _, ev: &ProjectEvent, cx| {
+                if let ProjectEvent::Refreshed(r) = ev
+                    && (r.status || r.refs)
+                {
+                    this.reload_open(cx);
+                }
+            }),
+            cx.observe(&project, |this, _, cx| {
+                if this.read_status(cx) {
+                    this.rebuild(cx);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&filter, window, |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.query = input.read(cx).value().trim().to_string();
+                    this.run_filter(cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(r) = this.rows.iter().find(|r| !r.dir).cloned() {
+                        this.open_file(&r.path, true, window, cx);
+                    }
+                }
+                _ => {}
+            }),
+        ];
+        let mut this = FileTree {
+            project,
+            children: HashMap::new(),
+            loading: HashSet::new(),
+            open: BTreeSet::new(),
+            rows: Arc::new(Vec::new()),
+            depths: Arc::new(Vec::new()),
+            selected: BTreeSet::new(),
+            cursor: None,
+            anchor: None,
+            clip: None,
+            filter,
+            query: String::new(),
+            found: None,
+            generation: 0,
+            status: HashMap::new(),
+            status_of: None,
+            deleted: HashMap::new(),
+            focus_handle: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            _subs: subs,
+        };
+        this.read_status(cx);
+        this.load("", cx);
+        // Debug (screenshots): `GITNOOB_HISTORY=<path>` (a trailing `/` for a folder) opens its history.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        if cfg!(debug_assertions)
+            && let Ok(path) = std::env::var("GITNOOB_HISTORY")
+            && !ONCE.is_completed()
+        {
+            ONCE.call_once(|| {});
+            let project = this.project.clone();
+            window.defer(cx, move |window, cx| {
+                let folder = path.ends_with('/');
+                crate::file_tree_history::open(project, path.trim_end_matches('/').to_string(), folder, window, cx)
+            });
+        }
+        #[cfg(debug_assertions)]
+        stress_tabs(this.project.clone(), window, cx);
+        this
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// Works out the colours once per status read (the project notifies far more often); true
+    /// when the status changed.
+    fn read_status(&mut self, cx: &App) -> bool {
+        let now = self.project.read(cx).status.clone();
+        if match (&now, &self.status_of) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        } {
+            return false;
+        }
+        self.status.clear();
+        self.deleted.clear();
+        if let Some(s) = &now {
+            let mut files: HashMap<&str, &'static str> = HashMap::new();
+            for e in s.staged.iter().chain(s.unstaged.iter()) {
+                let k: &'static str = match e.kind.as_str() {
+                    "added" | "untracked" => "added",
+                    "deleted" => "deleted",
+                    "renamed" => "renamed",
+                    _ => "modified",
+                };
+                files.entry(e.path.as_str()).or_insert(k);
+            }
+            for p in &s.conflicted {
+                files.insert(p.as_str(), "conflict");
+            }
+            for e in s.unstaged.iter().filter(|e| e.kind == "deleted") {
+                let (dir, name) = e.path.rsplit_once('/').unwrap_or(("", &e.path));
+                self.deleted.entry(dir.to_string()).or_default().push(name.to_string());
+            }
+            // Each folder above a change takes the colour its changes share.
+            let mut folders: HashMap<&str, &'static str> = HashMap::new();
+            for (path, k) in &files {
+                let mut at = *path;
+                while let Some((dir, _)) = at.rsplit_once('/') {
+                    let e = folders.entry(dir).or_insert(k);
+                    *e = shared_status([*e, *k].into_iter()).unwrap_or(k);
+                    at = dir;
+                }
+            }
+            self.status = files.into_iter().chain(folders).map(|(p, k)| (p.to_string(), k)).collect();
+        }
+        self.status_of = now;
+        true
+    }
+
+    fn load(&mut self, dir: &str, cx: &mut Context<Self>) {
+        if !self.loading.insert(dir.to_string()) {
+            return;
+        }
+        let d = dir.to_string();
+        let task = self.project.read(cx).call(cx, move |s| cmd::list_dir(s, d));
+        let dir = dir.to_string();
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                this.loading.remove(&dir);
+                match res {
+                    Ok(entries) => {
+                        this.children.insert(dir, Arc::new(entries));
+                    }
+                    Err(_) => {
+                        this.children.insert(dir.clone(), Arc::new(Vec::new()));
+                        this.open.remove(&dir);
+                    }
+                }
+                this.rebuild(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.rebuild(cx);
+    }
+
+    /// Re-reads every folder that is open (after a refresh), keeping the old rows meanwhile, and
+    /// forgets the closed ones (they are read again when opened).
+    fn reload_open(&mut self, cx: &mut Context<Self>) {
+        let open = &self.open;
+        self.children.retain(|dir, _| dir.is_empty() || open.contains(dir));
+        let mut dirs: Vec<String> = vec![String::new()];
+        dirs.extend(self.open.iter().cloned());
+        for d in dirs {
+            self.loading.remove(&d);
+            self.load(&d, cx);
+        }
+    }
+
+    fn rebuild(&mut self, cx: &App) {
+        let show_ignored = shell_store::get(cx).tree_show_ignored;
+        let mut rows = Vec::new();
+        if let Some(found) = &self.found {
+            // Filter rows show the whole path; the core gives indices into it.
+            for f in found {
+                rows.push(Row { path: f.path.clone(), name: f.path.clone().into(), depth: 0, dir: f.dir, open: false, ignored: f.ignored, loading: false, deleted: false, positions: f.indices.iter().map(|i| *i as usize).collect() });
+            }
+        } else {
+            self.walk("", 0, show_ignored, &mut rows);
+        }
+        self.depths = Arc::new(rows.iter().map(|r| r.depth).collect());
+        self.rows = Arc::new(rows);
+    }
+
+    /// The rows under `dir`, in the core's order (folders first, then by name), with the
+    /// deleted files of that folder among the files.
+    fn walk(&self, dir: &str, depth: usize, show_ignored: bool, rows: &mut Vec<Row>) {
+        let Some(entries) = self.children.get(dir) else { return };
+        let mut gone: Vec<&String> = self.deleted.get(dir).map(|v| v.iter().filter(|n| !entries.iter().any(|e| &e.name == *n)).collect()).unwrap_or_default();
+        gone.sort_by_key(|n| n.to_lowercase());
+        let mut gone = gone.into_iter().peekable();
+        let deleted_row = |name: &String| Row {
+            path: if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") },
+            name: name.clone().into(),
+            depth,
+            dir: false,
+            open: false,
+            ignored: false,
+            loading: false,
+            deleted: true,
+            positions: Vec::new(),
+        };
+        for e in entries.iter().filter(|e| show_ignored || !e.ignored) {
+            if !e.dir {
+                while let Some(n) = gone.next_if(|n| n.to_lowercase() < e.name.to_lowercase()) {
+                    rows.push(deleted_row(n));
+                }
+            }
+            let open = e.dir && self.open.contains(&e.path);
+            rows.push(Row {
+                path: e.path.clone(),
+                name: e.name.clone().into(),
+                depth,
+                dir: e.dir,
+                open,
+                ignored: e.ignored,
+                loading: open && self.loading.contains(&e.path),
+                deleted: false,
+                positions: Vec::new(),
+            });
+            if open {
+                self.walk(&e.path, depth + 1, show_ignored, rows);
+            }
+        }
+        rows.extend(gone.map(deleted_row));
+    }
+
+    fn run_filter(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        if self.query.is_empty() {
+            self.found = None;
+            self.rebuild(cx);
+            cx.notify();
+            return;
+        }
+        let generation = self.generation;
+        let q = self.query.clone();
+        let root = self.project.read(cx).root.clone();
+        let ignored = shell_store::get(cx).tree_show_ignored;
+        let task = cx.background_spawn(async move {
+            state::guard(|| gitnoob_core::files::find_paths(&root, &q, 300, generation, &[], false, ignored, true)).and_then(|r| r)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.found = Some(res.unwrap_or_default());
+                this.rebuild(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(path) {
+            self.open.insert(path.to_string());
+            // Read again even when known: it may have changed while closed.
+            self.load(path, cx);
+        }
+        self.rebuild(cx);
+        cx.notify();
+    }
+
+    /// Opens every ancestor of `path`, selects and scrolls to it.
+    pub fn reveal(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |i, cx| i.set_value("", window, cx));
+        self.query.clear();
+        self.found = None;
+        let mut acc = String::new();
+        let parts: Vec<&str> = path.split('/').collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            self.open.insert(acc.clone());
+            if !self.children.contains_key(&acc) {
+                self.load(&acc.clone(), cx);
+            }
+        }
+        self.selected = [path.to_string()].into_iter().collect();
+        self.cursor = Some(path.to_string());
+        self.rebuild(cx);
+        if let Some(ix) = self.rows.iter().position(|r| r.path == path) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_file(&mut self, path: &str, keep: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.project.read(cx).root.to_string_lossy().into_owned();
+        shell_store::touch_recent_file(cx, &root, path);
+        let path = path.to_string();
+        self.project.update(cx, |p, cx| p.open(CenterItem::WorkFile { path, diff: false, staged: false, line: None, keep }, cx));
+    }
+
+    fn click(&mut self, row: &Row, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = ev.modifiers();
+        window.focus(&self.focus_handle, cx);
+        if m.platform {
+            if !self.selected.remove(&row.path) {
+                self.selected.insert(row.path.clone());
+            }
+            self.anchor = Some(row.path.clone());
+        } else if m.shift {
+            let a = self.anchor.clone().or(self.cursor.clone()).unwrap_or_else(|| row.path.clone());
+            let ia = self.rows.iter().position(|r| r.path == a).unwrap_or(0);
+            let ib = self.rows.iter().position(|r| r.path == row.path).unwrap_or(0);
+            let (lo, hi) = (ia.min(ib), ia.max(ib));
+            self.selected = self.rows[lo..=hi].iter().map(|r| r.path.clone()).collect();
+        } else {
+            self.selected = [row.path.clone()].into_iter().collect();
+            self.anchor = Some(row.path.clone());
+            if row.dir {
+                if self.found.is_some() {
+                    let p = row.path.clone();
+                    self.reveal(&p, window, cx);
+                    self.toggle(&row.path, cx);
+                } else {
+                    self.toggle(&row.path, cx);
+                }
+            } else if row.deleted {
+                let path = row.path.clone();
+                self.project.update(cx, |p, cx| p.open(CenterItem::WorkFile { path, diff: true, staged: false, line: None, keep: ev.click_count() >= 2 }, cx));
+            } else {
+                self.open_file(&row.path, ev.click_count() >= 2, window, cx);
+            }
+        }
+        self.cursor = Some(row.path.clone());
+        cx.notify();
+    }
+
+    fn move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let cur = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c));
+        let next = match cur {
+            None => 0,
+            Some(i) => (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
+        };
+        let path = self.rows[next].path.clone();
+        self.cursor = Some(path.clone());
+        self.selected = [path].into_iter().collect();
+        self.scroll.scroll_to_item(next, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn cursor_row(&self) -> Option<Row> {
+        let c = self.cursor.as_ref()?;
+        self.rows.iter().find(|r| &r.path == c).cloned()
+    }
+
+    /// The folder new things go into for `row` (itself when a folder, else its parent).
+    fn folder_of(row: Option<&Row>) -> String {
+        match row {
+            Some(r) if r.dir => r.path.clone(),
+            Some(r) => r.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    fn targets(&self, row: &Row) -> Vec<String> {
+        if self.selected.contains(&row.path) && self.selected.len() > 1 {
+            self.selected.iter().cloned().collect()
+        } else {
+            vec![row.path.clone()]
+        }
+    }
+
+    // ---------------------------------------------------------------------------- file ops
+
+    fn create(&mut self, dir: String, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        let weak = cx.entity().downgrade();
+        let title = if folder { "New folder" } else { "New file" };
+        let where_ = if dir.is_empty() { "the top of the repository".to_string() } else { dir.clone() };
+        prompt(
+            window,
+            cx,
+            Prompt::new(title).label(format!("Name, in {where_}")).hint("Slashes make folders on the way: src/new/file.rs").ok("Create"),
+            move |name, window, cx| {
+                let path = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+                let p2 = path.clone();
+                // The core answers with the new path: nothing to toast.
+                project.update(cx, |p, cx| p.op(format!("{title}…"), move |s| cmd::create_path(s, p2, Some(folder)), |_, _, _| {}, cx));
+                if !folder {
+                    let p3 = path.clone();
+                    project.update(cx, |p, cx| p.open(CenterItem::WorkFile { path: p3, diff: false, staged: false, line: None, keep: true }, cx));
+                }
+                weak.update(cx, |this, cx| this.reveal(&path, window, cx)).ok();
+            },
+        );
+    }
+
+    fn rename(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        let from = row.path.clone();
+        let name = row.path.rsplit('/').next().unwrap_or(&row.path).to_string();
+        let dir = row.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+        let weak = cx.entity().downgrade();
+        prompt(window, cx, Prompt::new(format!("Rename {name}")).label("New name").initial(name).ok("Rename"), move |to, window, cx| {
+            let to = if dir.is_empty() { to } else { format!("{dir}/{to}") };
+            let f = from.clone();
+            let weak = weak.clone();
+            let window = window.window_handle();
+            flush_editors(&project, cx);
+            let from = from.clone();
+            project.update(cx, |p, cx| {
+                p.op("Renaming…", move |s| cmd::rename_path(s, f, to), move |_, res, cx| {
+                    // The core answers with the new path: show it in the tree, and move the
+                    // file's tabs there.
+                    if let Ok(path) = res {
+                        let project = cx.entity();
+                        window
+                            .update(cx, |_, window, cx| {
+                                follow_moves(&project, vec![(from, Some(path.clone()))], window, cx);
+                                weak.update(cx, |this, cx| this.reveal(&path, window, cx)).ok();
+                            })
+                            .ok();
+                    }
+                }, cx)
+            });
+        });
+    }
+
+    fn trash(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let project = self.project.clone();
+        let what = if paths.len() == 1 { paths[0].clone() } else { format!("{} items", paths.len()) };
+        confirm(window, cx, format!("Delete {what}?"), "It goes to the Trash, so you can still get it back from there.", "Move to Trash", true, move |window, cx| {
+            let p = paths.clone();
+            let gone: Vec<(String, Option<String>)> = paths.iter().map(|p| (p.clone(), None)).collect();
+            flush_editors(&project, cx);
+            ops::run_msg(&project, "Delete", cx, move |s| cmd::trash_paths(s, p));
+            // Their tabs close (one holding edits that are not on disk stays open).
+            follow_moves(&project, gone, window, cx);
+        });
+    }
+
+    fn paste(&mut self, dest: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, paths)) = self.clip.clone() else { return };
+        let project = self.project.clone();
+        match kind {
+            Clip::Cut => {
+                self.clip = None;
+                move_paths(&project, paths, dest, window, cx);
+            }
+            Clip::Copy => {
+                project.update(cx, |p, cx| p.op("Copying…", move |s| cmd::copy_paths(s, paths, dest), |_, _, _| {}, cx));
+            }
+        }
+    }
+
+    fn drop_on(&mut self, paths: Vec<String>, dest: String, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| *p != dest && !dest.starts_with(&format!("{p}/"))).collect();
+        if paths.is_empty() {
+            return;
+        }
+        move_paths(&self.project, paths, dest, window, cx);
+    }
+
+    /// What the status lists at or under `paths`: (unstaged tracked changes, untracked, staged,
+    /// conflicted). A folder never goes to git as a pathspec; its changed files do.
+    fn changes_under(&self, paths: &[String], cx: &App) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+        let Some(s) = self.project.read(cx).status.clone() else { return Default::default() };
+        let inside = |p: &str| paths.iter().any(|t| p == t || p.starts_with(&format!("{t}/")));
+        let conflicted: Vec<String> = s.conflicted.iter().filter(|p| inside(p)).cloned().collect();
+        let mut tracked = Vec::new();
+        let mut untracked = Vec::new();
+        for e in s.unstaged.iter().filter(|e| inside(&e.path) && !s.conflicted.contains(&e.path)) {
+            if e.kind == "untracked" { untracked.push(e.path.clone()) } else { tracked.push(e.path.clone()) }
+        }
+        let staged = s.staged.iter().filter(|e| inside(&e.path)).map(|e| e.path.clone()).collect();
+        (tracked, untracked, staged, conflicted)
+    }
+
+    /// Files and folders dropped in from the Finder: copied into `dest` (`fileops::import_paths`).
+    fn import_external(&mut self, paths: Vec<std::path::PathBuf>, dest: String, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let project = self.project.clone();
+        ops::run_msg(&project, "Copying in", cx, move |s| gitnoob_core::fileops::import_paths(s, &paths, &dest));
+    }
+
+    fn build_menu(weak: WeakEntity<Self>, row: &Row, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        use shell_menu::item;
+        let Some(this) = weak.upgrade() else { return menu };
+        let (project, targets, has_clip, root) = {
+            let t = this.read(cx);
+            (t.project.clone(), t.targets(row), t.clip.is_some(), t.project.read(cx).root.clone())
+        };
+        let files: Vec<String> = this.read(cx).rows.iter().filter(|r| !r.dir && targets.contains(&r.path)).map(|r| r.path.clone()).collect();
+        let (tracked, untracked, staged, conflicted) = this.read(cx).changes_under(&targets, cx);
+        let many = targets.len() > 1;
+        let icon = |n: &'static str| Icon::new(Lucide(n));
+        let here = Self::folder_of(Some(row));
+        let mut m = shell_menu::menu(menu);
+        macro_rules! with_this {
+            (|$this:ident, $w:ident, $cx:ident| $body:expr) => {{
+                let weak = weak.clone();
+                move |_: &ClickEvent, $w: &mut Window, $cx: &mut App| {
+                    weak.update($cx, |$this, $cx| {
+                        let _ = (&$w, &$cx);
+                        $body
+                    })
+                    .ok();
+                }
+            }};
+        }
+        let plural = |n: usize| if n == 1 { String::new() } else { format!(" {n} files") };
+
+        // Open.
+        let path = row.path.clone();
+        if many {
+            m = m.label(format!("{} items", targets.len()));
+            if !files.is_empty() {
+                let f = files.clone();
+                m = m.item(item(format!("Open {} files", files.len())).icon(icon("file-text")).on_click(with_this!(|this, w, cx| {
+                    for p in &f {
+                        this.open_file(p, true, w, cx);
+                    }
+                })));
+            }
+        } else if row.dir {
+            let (p1, p2) = (path.clone(), path.clone());
+            m = m
+                .item(item(if row.open { "Close" } else { "Open" }).icon(icon("folder")).on_click(with_this!(|this, w, cx| this.toggle(&p1, cx))))
+                .item(item("Search in folder…").icon(icon("text-search")).on_click(move |_, w, cx| crate::search_view::open_in_folder(p2.clone(), w, cx)))
+                .separator()
+                .item(item("New file…").icon(icon("file-plus")).on_click({
+                    let h = here.clone();
+                    with_this!(|this, w, cx| this.create(h.clone(), false, w, cx))
+                }))
+                .item(item("New folder…").icon(icon("folder-plus")).on_click({
+                    let h = here.clone();
+                    with_this!(|this, w, cx| this.create(h.clone(), true, w, cx))
+                }));
+        } else {
+            let changed = !tracked.is_empty() || !untracked.is_empty() || !staged.is_empty();
+            let (p1, p2, p3) = (path.clone(), path.clone(), path.clone());
+            let staged_only = tracked.is_empty() && untracked.is_empty() && !staged.is_empty();
+            m = m
+                .item(item("Open").icon(icon("file-text")).on_click(with_this!(|this, w, cx| this.open_file(&p1, true, w, cx))))
+                .when(changed, |m| {
+                    let pj = project.clone();
+                    m.item(item("Open diff").icon(icon("file-diff")).on_click(move |_, _, cx| {
+                        let p = p2.clone();
+                        pj.update(cx, |pr, cx| pr.open(CenterItem::WorkFile { path: p, diff: true, staged: staged_only, line: None, keep: true }, cx))
+                    }))
+                })
+                .item(item("Open with default app").icon(icon("external-link")).on_click({
+                    let pj = project.clone();
+                    move |_, _, cx| {
+                        let p = p3.clone();
+                        pj.read(cx).call(cx, move |s| cmd::open_default(s, p)).detach();
+                    }
+                }));
+        }
+
+        // Stage, unstage, discard, resolve.
+        let stageable: Vec<String> = tracked.iter().chain(untracked.iter()).cloned().collect();
+        if !stageable.is_empty() || !staged.is_empty() || !conflicted.is_empty() {
+            m = m.separator();
+        }
+        if !many && !row.dir && conflicted.len() == 1 {
+            let (pj, p) = (project.clone(), conflicted[0].clone());
+            m = m.item(item("Resolve the conflict…").icon(icon("git-merge")).on_click(move |_, _, cx| {
+                let path = p.clone();
+                pj.update(cx, |pr, cx| pr.open(CenterItem::Conflict { path }, cx))
+            }));
+        }
+        if !stageable.is_empty() {
+            let (pj, v) = (project.clone(), stageable.clone());
+            let label = if row.dir || many { format!("Stage{}", plural(stageable.len())) } else { "Stage".into() };
+            m = m.item(item(label).icon(icon("plus")).on_click(move |_, _, cx| {
+                let v = v.clone();
+                ops::run_msg(&pj, "Stage", cx, move |s| cmd::stage(s, v));
+            }));
+        }
+        if !staged.is_empty() {
+            let (pj, v) = (project.clone(), staged.clone());
+            let label = if row.dir || many { format!("Unstage{}", plural(staged.len())) } else { "Unstage".into() };
+            m = m.item(item(label).icon(icon("minus")).on_click(move |_, _, cx| {
+                let v = v.clone();
+                ops::run_msg(&pj, "Unstage", cx, move |s| cmd::unstage(s, v));
+            }));
+        }
+        if !tracked.is_empty() {
+            let (pj, v) = (project.clone(), tracked.clone());
+            let label = if row.dir || many { format!("Discard changes to{}…", plural(tracked.len())) } else { "Discard changes…".into() };
+            m = m.item(item(label).icon(icon("rotate-ccw")).danger().on_click(move |_, w, cx| crate::changes::confirm_discard(&pj, v.clone(), w, cx)));
+        }
+
+        // Edit.
+        m = m.separator();
+        if many {
+            let (t1, t2, t3) = (targets.clone(), targets.clone(), targets.clone());
+            m = m
+                .item(item("Cut").icon(icon("scissors")).keys("⌘X").on_click(with_this!(|this, w, cx| this.clip = Some((Clip::Cut, t1.clone())))))
+                .item(item("Copy").icon(icon("copy")).keys("⌘C").on_click(with_this!(|this, w, cx| this.clip = Some((Clip::Copy, t2.clone())))))
+                .item(item("Copy paths").icon(icon("clipboard-copy")).on_click(move |_, _, cx| copy(cx, t3.join("\n"), "Paths")));
+        } else {
+            let (p1, p2, p3) = (path.clone(), path.clone(), path.clone());
+            let h3 = here.clone();
+            let r2 = row.clone();
+            m = m
+                .item(item("Cut").icon(icon("scissors")).keys("⌘X").on_click(with_this!(|this, w, cx| this.clip = Some((Clip::Cut, vec![p1.clone()])))))
+                .item(item("Copy").icon(icon("copy")).keys("⌘C").on_click(with_this!(|this, w, cx| this.clip = Some((Clip::Copy, vec![p2.clone()])))))
+                .item(item(format!("Paste into {}", if h3.is_empty() { "the top" } else { h3.rsplit('/').next().unwrap_or(&h3) })).icon(icon("clipboard-paste")).keys("⌘V").disabled(!has_clip).on_click(with_this!(|this, w, cx| this.paste(h3.clone(), w, cx))))
+                .item(item("Duplicate").icon(icon("copy-plus")).on_click({
+                    let pj = project.clone();
+                    move |_, _, cx| {
+                        let p = p3.clone();
+                        let dir = p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+                        ops::run_msg(&pj, "Duplicate", cx, move |s| cmd::copy_paths(s, vec![p], dir).map(|_| String::new()));
+                    }
+                }))
+                .item(item("Rename…").icon(icon("pencil")).keys("F2").on_click(with_this!(|this, w, cx| this.rename(&r2, w, cx))));
+        }
+
+        // Git: history, blame, ignore, stop tracking.
+        let is_new = !untracked.is_empty() && tracked.is_empty() && staged.is_empty();
+        let git_targets = targets.clone();
+        let (dir, ignored) = (row.dir, row.ignored);
+        let git_project = project.clone();
+        m = m.separator().submenu_with_icon(Some(icon("git-branch")), "Git", window, cx, move |sm, _, _| {
+            let mut sm = shell_menu::menu(sm);
+            let project = git_project.clone();
+            let path = git_targets.first().cloned().unwrap_or_default();
+            if git_targets.len() == 1 {
+                let (pj, p) = (project.clone(), path.clone());
+                sm = sm.item(item(if dir { "Folder history" } else { "File history" }).icon(icon("history")).on_click(move |_, w, cx| crate::file_tree_history::open(pj.clone(), p.clone(), dir, w, cx)));
+                if !dir {
+                    let (pj, p) = (project.clone(), path.clone());
+                    sm = sm.item(item("Blame").icon(icon("users")).disabled(is_new).on_click(move |_, _, cx| crate::file_tree_history::blame(&pj, p.clone(), cx)));
+                }
+            }
+            if !ignored && git_targets.len() == 1 {
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                let ext = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, e)| format!("*.{e}"));
+                let pattern = if dir { format!("/{path}/") } else { format!("/{path}") };
+                let (pj1, pj2, pat1, pat2) = (project.clone(), project.clone(), pattern.clone(), pattern.clone());
+                sm = sm
+                    .separator()
+                    .item(item(format!("Ignore {pattern}")).icon(icon("eye-off")).on_click(move |_, _, cx| {
+                        let p = pat1.clone();
+                        ops::run_msg(&pj1, "Ignore", cx, move |s| cmd::add_to_gitignore(s, p, Some(false)));
+                    }))
+                    .item(item("Ignore only on this machine").on_click(move |_, _, cx| {
+                        let p = pat2.clone();
+                        ops::run_msg(&pj2, "Ignore", cx, move |s| cmd::add_to_gitignore(s, p, Some(true)));
+                    }));
+                if let Some(ext) = ext.filter(|_| !dir) {
+                    let pj = project.clone();
+                    sm = sm.item(item(format!("Ignore every {ext}")).on_click(move |_, _, cx| {
+                        let p = ext.clone();
+                        ops::run_msg(&pj, "Ignore", cx, move |s| cmd::add_to_gitignore(s, p, Some(false)));
+                    }));
+                }
+            }
+            if !ignored && !is_new {
+                let (pj, v) = (project.clone(), git_targets.clone());
+                sm = sm.separator().item(item("Stop tracking (keep on disk)").icon(icon("file-x")).on_click(move |_, _, cx| {
+                    let v = v.clone();
+                    ops::run_msg(&pj, "Stop tracking", cx, move |s| cmd::untrack_paths(s, v));
+                }));
+            }
+            sm
+        });
+
+        // Paths, delete.
+        if !many {
+            let abs = root.join(&path);
+            let (p6, abs2) = (path.clone(), abs.clone());
+            m = m
+                .separator()
+                .item(item("Copy path").icon(icon("copy")).on_click(move |_, _, cx| copy(cx, p6.clone(), "Path")))
+                .item(item("Copy full path").on_click(move |_, _, cx| copy(cx, abs2.display().to_string(), "Path")))
+                .item(item(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in file manager" }).icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&abs)));
+        }
+        let t4 = targets.clone();
+        m.separator().item(item(if many { format!("Delete {} items…", targets.len()) } else { "Delete…".into() }).icon(icon("trash-2")).keys("⌘⌫").danger().on_click(with_this!(|this, w, cx| this.trash(t4.clone(), w, cx))))
+    }
+
+    fn render_row(&self, ix: usize, row: &Row, focused: bool, active: Option<(usize, usize, usize)>, cx: &mut Context<Self>) -> AnyElement {
+        let c = ui(cx);
+        // Indent guides under every folder level above this row (centered on its chevron).
+        let guides = (0..row.depth).map(move |l| (10. + l as f32 * INDENT + 6., active.is_some_and(|(al, s, e)| al == l && ix >= s && ix < e)));
+        let selected = self.selected.contains(&row.path);
+        let cursor = self.cursor.as_deref() == Some(row.path.as_str());
+        let status = self.status.get(&row.path).copied();
+        let cut = self.clip.as_ref().is_some_and(|(k, p)| *k == Clip::Cut && p.contains(&row.path));
+        let w = crate::diff_style::work(cx);
+        let color = match status {
+            Some("added") => w.added,
+            Some("deleted") => w.removed,
+            Some("renamed") => w.renamed,
+            Some("conflict") => w.warning,
+            Some(_) => w.modified,
+            None if row.ignored => c.placeholder,
+            None => c.text,
+        };
+        let icons = state::config(cx).global.file_icons;
+        let mut el = h_flex()
+            .id(("ft", ix))
+            .relative()
+            .h(u(30.))
+            .w_full()
+            .flex_none()
+            .pl(u(10. + row.depth as f32 * INDENT))
+            .pr(u(10.))
+            .gap(u(6.))
+            .text_size(u(13.5))
+            .when(cut, |el| el.opacity(0.5))
+            .map(|el| if selected && focused { el.bg(c.selected) } else if selected { el.bg(c.elevated) } else { el.hover(|s| s.bg(c.hover)) })
+            .when(cursor && focused && !selected, |el| el.border_1().border_color(c.accent_soft))
+            .children(crate::shell_widgets::indent_guides(guides, cx));
+        if row.dir {
+            el = el
+                .child(Icon::new(if row.open { IconName::ChevronDown } else { IconName::ChevronRight }).size(u(12.)).text_color(c.placeholder))
+                .child(Icon::new(Lucide(if row.open { "folder-open" } else { "folder" })).size(u(14.)).text_color(if row.ignored { c.placeholder } else { c.muted }));
+        } else {
+            el = el.child(div().w(u(12.)).flex_none()).child(crate::file_icons::element(&row.name, 14., icons && !row.ignored, c.placeholder));
+        }
+        el = el
+            .child(div().flex_1().min_w_0().truncate().text_color(color).when(row.deleted, |d| d.line_through()).child(crate::shell_fuzzy::highlighted(row.name.clone(), &row.positions, c.match_fg)))
+            .when(row.loading, |el| el.child(div().text_size(u(11.5)).text_color(c.placeholder).child("…")));
+        let r = row.clone();
+        el = el.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&r, ev, window, cx)));
+        // Drag to move; folders (and the root area) take drops.
+        let drag_paths = self.targets(row);
+        el = el.on_drag(DragPaths(drag_paths), |d, _, _, cx| {
+            let label = if d.0.len() == 1 { d.0[0].rsplit('/').next().unwrap_or(&d.0[0]).to_string() } else { format!("{} items", d.0.len()) };
+            cx.new(|_| crate::sidebar::DragLabel(label.into(), "file"))
+        });
+        // A file row takes drops for the folder it is in.
+        let dest = Self::folder_of(Some(row));
+        let dest2 = dest.clone();
+        el = el
+            .drag_over::<DragPaths>(move |s, _, _, _| s.bg(c.accent_soft))
+            .on_drop(cx.listener(move |this, d: &DragPaths, window, cx| this.drop_on(d.0.clone(), dest.clone(), window, cx)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.accent_soft))
+            .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                this.import_external(d.paths().to_vec(), dest2.clone(), cx)
+            }));
+        let p = row.path.clone();
+        el = el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                if !this.selected.contains(&p) {
+                    this.selected = [p.clone()].into_iter().collect();
+                }
+                this.cursor = Some(p.clone());
+                cx.notify();
+            }),
+        );
+        let weak = cx.entity().downgrade();
+        let row = row.clone();
+        el.context_menu(move |menu, window, cx| Self::build_menu(weak.clone(), &row, menu, window, cx))
+        .into_any_element()
+    }
+}
+
+/// Writes every open editor's edits before the tree moves or deletes files under them.
+fn flush_editors(project: &Entity<Project>, cx: &mut App) {
+    if let Some(c) = center_of(project, cx) {
+        c.update(cx, |c, cx| c.flush_all(cx));
+    }
+}
+
+/// The center pane showing `project`'s files.
+fn center_of(project: &Entity<Project>, cx: &App) -> Option<Entity<crate::center::Center>> {
+    let app = crate::app::shell(cx)?;
+    app.read(cx).tabs.iter().find(|t| t.project == *project).map(|t| t.center.clone())
+}
+
+/// Open tabs follow paths the tree moved (or close for deleted ones).
+fn follow_moves(project: &Entity<Project>, moves: Vec<(String, Option<String>)>, window: &mut Window, cx: &mut App) {
+    if let Some(c) = center_of(project, cx) {
+        c.update(cx, |c, cx| c.follow_moves(&moves, window, cx));
+    }
+}
+
+/// Moves paths into `dest` (drag onto a folder, Cut and Paste), and the tabs of what moved.
+fn move_paths(project: &Entity<Project>, paths: Vec<String>, dest: String, window: &mut Window, cx: &mut App) {
+    flush_editors(project, cx);
+    let handle = window.window_handle();
+    project.update(cx, |p, cx| {
+        p.op("Moving…", move |s| cmd::move_paths(s, paths, dest), move |p, res, cx| {
+            let Ok(m) = res else { return };
+            if let Some(e) = m.error {
+                p.notify(crate::views::Notice::error("Some items were not moved", e), cx);
+            }
+            let moves: Vec<(String, Option<String>)> = m.from.into_iter().zip(m.to.into_iter().map(Some)).collect();
+            let project = cx.entity();
+            handle.update(cx, |_, window, cx| follow_moves(&project, moves, window, cx)).ok();
+        }, cx)
+    });
+}
+
+/// Debug (memory checks): `GITNOOB_STRESS_TABS=<files>x<rounds>` opens that many files of the
+/// repository as tabs, closes them all again, and prints the process's RSS after every round.
+#[cfg(debug_assertions)]
+fn stress_tabs(project: Entity<Project>, window: &mut Window, cx: &mut Context<FileTree>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let Ok(spec) = std::env::var("GITNOOB_STRESS_TABS") else { return };
+    if ONCE.is_completed() {
+        return;
+    }
+    ONCE.call_once(|| {});
+    let (n, rounds) = spec.split_once('x').map(|(a, b)| (a.parse().unwrap_or(50), b.parse().unwrap_or(5))).unwrap_or((50usize, 5usize));
+    let rss = || {
+        let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    };
+    let list = project.read(cx).call(cx, |s| gitnoob_core::files::all_files(&s.path()?));
+    cx.spawn_in(window, async move |_, cx| {
+        let exec = cx.background_executor().clone();
+        let wait = |ms: u64| exec.timer(std::time::Duration::from_millis(ms));
+        let Ok(all) = list.await else { return };
+        let files: Vec<String> = all.iter().filter(|p| !crate::editor_lang::is_image(p)).take(n).cloned().collect();
+        wait(2000).await;
+        eprintln!("stress: start rss {} KB, {} files", rss(), files.len());
+        for round in 0..rounds {
+            for f in &files {
+                let item = CenterItem::WorkFile { path: f.clone(), diff: false, staged: false, line: None, keep: true };
+                cx.update(|_, cx| project.update(cx, |p, cx| p.open(item, cx))).ok();
+                wait(120).await;
+            }
+            wait(1500).await;
+            eprintln!("stress: round {} open rss {} KB", round + 1, rss());
+            cx.update(|window, cx| {
+                let Some(app) = crate::app::shell(cx) else { return };
+                let centers: Vec<_> = app.read(cx).tabs.iter().map(|t| t.center.clone()).collect();
+                for c in centers {
+                    c.update(cx, |c, cx| while c.close_active(window, cx) {});
+                }
+            })
+            .ok();
+            wait(2500).await;
+            eprintln!("stress: round {} rss {} KB", round + 1, rss());
+        }
+    })
+    .detach();
+}
+
+/// The colour a folder takes from the changes inside it: the one they share, "modified" once
+/// they differ, and a conflict before anything else.
+fn shared_status(kinds: impl Iterator<Item = &'static str>) -> Option<&'static str> {
+    let mut shared: Option<&'static str> = None;
+    for k in kinds {
+        if k == "conflict" {
+            return Some("conflict");
+        }
+        shared = Some(match shared {
+            Some(s) if s != k => "modified",
+            _ => k,
+        });
+    }
+    shared
+}
+
+impl Focusable for FileTree {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for FileTree {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = ui(cx);
+        let count = self.rows.len();
+        let list = uniform_list(
+            "file-tree",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let rows = this.rows.clone();
+                let focused = this.focus_handle.contains_focused(window, cx);
+                let sel = this.cursor.as_ref().and_then(|p| rows.iter().position(|r| &r.path == p));
+                let active = crate::shell_widgets::active_block(&this.depths, sel);
+                range.filter_map(|ix| rows.get(ix).map(|row| this.render_row(ix, row, focused, active, cx))).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        let show_ignored = shell_store::get(cx).tree_show_ignored;
+        let empty = count == 0;
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px(u(10.))
+                    .pb(u(10.))
+                    .gap(u(4.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(c.border_strong)
+                    .child(div().flex_1().child(Input::new(&self.filter).h(u(30.)).cleanable(true).prefix(Icon::new(IconName::Search).size(u(14.)).text_color(c.placeholder))))
+                    .child(icon_button("ft-new-file", Icon::new(Lucide("file-plus"))).tooltip("New file").on_click(cx.listener(|this, _, w, cx| {
+                        let dir = Self::folder_of(this.cursor_row().as_ref());
+                        this.create(dir, false, w, cx)
+                    })))
+                    .child(icon_button("ft-new-folder", Icon::new(Lucide("folder-plus"))).tooltip("New folder").on_click(cx.listener(|this, _, w, cx| {
+                        let dir = Self::folder_of(this.cursor_row().as_ref());
+                        this.create(dir, true, w, cx)
+                    })))
+                    .child(
+                        icon_button("ft-ignored", Icon::new(Lucide(if show_ignored { "eye" } else { "eye-off" })))
+                            .tooltip(if show_ignored { "Hide ignored files" } else { "Show ignored files" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                shell_store::update(cx, |s| s.tree_show_ignored = !s.tree_show_ignored);
+                                this.rebuild(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(icon_button("ft-collapse", Icon::new(Lucide("chevrons-down-up"))).tooltip("Close every folder").on_click(cx.listener(|this, _, _, cx| {
+                        this.open.clear();
+                        this.children.retain(|dir, _| dir.is_empty());
+                        this.rebuild(cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .id("file-tree-wrap")
+                    .key_context("FileTree")
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.move_cursor(-1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_cursor(1, cx)))
+                    .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+                        if let Some(r) = this.cursor_row() {
+                            if r.dir {
+                                this.toggle(&r.path, cx);
+                            } else {
+                                this.open_file(&r.path, true, window, cx);
+                            }
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
+                        if let Some(r) = this.cursor_row() {
+                            if r.dir && r.open {
+                                this.toggle(&r.path, cx);
+                            } else if let Some((parent, _)) = r.path.rsplit_once('/') {
+                                let parent = parent.to_string();
+                                this.cursor = Some(parent.clone());
+                                this.selected = [parent].into_iter().collect();
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &ExpandSelected, _, cx| {
+                        if let Some(r) = this.cursor_row()
+                            && r.dir
+                            && !r.open
+                        {
+                            this.toggle(&r.path, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &FilterSidebar, window, cx| this.filter.update(cx, |i, cx| i.focus(window, cx))))
+                    .on_action(cx.listener(|this, _: &RenameSelected, window, cx| {
+                        if let Some(r) = this.cursor_row() {
+                            this.rename(&r, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &TrashSelected, window, cx| {
+                        let v: Vec<String> = this.selected.iter().cloned().collect();
+                        this.trash(v, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &gpui_component::input::Copy, _, cx| {
+                        this.clip = Some((Clip::Copy, this.selected.iter().cloned().collect()));
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &gpui_component::input::Cut, _, cx| {
+                        this.clip = Some((Clip::Cut, this.selected.iter().cloned().collect()));
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
+                        let dest = Self::folder_of(this.cursor_row().as_ref());
+                        this.paste(dest, window, cx);
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .drag_over::<DragPaths>(move |s, _, _, _| s.bg(c.accent_soft.opacity(0.4)))
+                    .on_drop(cx.listener(|this, d: &DragPaths, window, cx| this.drop_on(d.0.clone(), String::new(), window, cx)))
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.accent_soft.opacity(0.4)))
+                    .on_drop(cx.listener(|this, d: &ExternalPaths, _, cx| this.import_external(d.paths().to_vec(), String::new(), cx)))
+                    .child(list)
+                    .when(empty, |el| {
+                        el.child(div().absolute().top(u(8.)).left(u(20.)).text_size(u(13.)).text_color(c.placeholder).child(if self.query.is_empty() { "Loading…" } else { "No matching files" }))
+                    })
+                    .vertical_scrollbar(&self.scroll),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_status;
+
+    #[test]
+    fn a_folder_takes_the_colour_its_changes_share() {
+        assert_eq!(shared_status([].into_iter()), None);
+        assert_eq!(shared_status(["added", "added"].into_iter()), Some("added"));
+        assert_eq!(shared_status(["deleted"].into_iter()), Some("deleted"));
+        assert_eq!(shared_status(["added", "deleted"].into_iter()), Some("modified"));
+        assert_eq!(shared_status(["added", "conflict", "deleted"].into_iter()), Some("conflict"));
+    }
+}

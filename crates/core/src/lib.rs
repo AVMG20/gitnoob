@@ -1,0 +1,50 @@
+//! gitnoob core: the git engine behind the window. Reads go through libgit2,
+//! writes through the `git` CLI. Everything here blocks; the app calls it on a
+//! background thread (`state::run` in the app crate). Async forge and AI calls
+//! are driven with [`rt::block_on`].
+pub mod ai;
+pub mod avatar;
+pub mod blame;
+pub mod cargo;
+pub mod complete;
+pub mod config;
+pub mod conflict;
+pub mod create;
+pub mod deps;
+pub mod diff;
+pub mod edit;
+pub mod editorconfig;
+pub mod fileops;
+pub mod files;
+pub mod git_cmd;
+pub mod gomod;
+pub mod gonav;
+pub mod graph;
+pub mod guard;
+pub mod home;
+pub mod identity;
+pub mod image;
+pub mod journal;
+pub mod lfs;
+pub mod rebase;
+pub mod receivers;
+pub mod recover;
+pub mod refs;
+pub mod remote;
+pub mod review;
+pub mod rewrite;
+pub mod rustnav;
+pub mod search;
+pub mod sign;
+pub mod ssh;
+pub mod state;
+pub mod submodule;
+pub mod symbols;
+pub mod watch;
+pub mod work;
+pub mod worktree;
+pub mod forge;
+pub mod frameworks;
+pub mod rt;
+pub mod commands;
+pub mod update;

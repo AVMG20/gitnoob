@@ -1,0 +1,77 @@
+[workspace]
+members = [".", "crates/core"]
+exclude = ["src-tauri", "vendor/gpui_platform_apple"]
+
+[package]
+name = "gitnoob"
+version = "1.0.13"
+description = "An open-source Git client"
+license = "GPL-3.0-only"
+repository = "https://github.com/AVMG20/gitnoob"
+edition = "2024"
+
+[dependencies]
+gitnoob-core = { path = "crates/core" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+gpui-component = { version = "1.0.0", features = [
+    "tree-sitter",
+    # Code highlighting. PHP, Python and Go are registered from the grammar crates the core
+    # already links (see src/editor_lang.rs), so one copy of each C grammar ends up in the
+    # binary. JavaScript goes through the TypeScript crate's TSX grammar.
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+    "tree-sitter-markdown",
+    "tree-sitter-bash",
+] }
+# The same grammar versions the core uses (no new crates): registered for highlighting.
+tree-sitter = "0.27"
+tree-sitter-php = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-typescript-grammar = { package = "tree-sitter-typescript", version = "0.23" }
+# Already linked by gpui-component (same versions): named here so I can register richer queries.
+tree-sitter-rust = "0.24"
+tree-sitter-json = "0.24"
+tree-sitter-css = "0.23"
+tree-sitter-html = "0.23"
+tree-sitter-bash = "0.23"
+# Grammars gpui-component doesn't ship. Both only depend on tree-sitter-language.
+tree-sitter-xml = "0.7"
+tree-sitter-containerfile = "0.9"
+base64 = "0.22"
+libc = "0.2"
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+lsp-types = "0.97"
+async-channel = "2"
+
+[features]
+# Dev-only offscreen window capture (see src/screenshot.rs).
+screenshot = ["gpui_platform/test-support"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# unwind (not abort): state::call turns a panic in a background task into an error instead of killing the app.
+panic = "unwind"
+
+# Keep target/ small: line numbers only for our own code, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# Local copy of GPUI's Apple renderer with 2 swapchain buffers instead of 3 (~10 MB less RAM per window).
+[patch.crates-io]
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
