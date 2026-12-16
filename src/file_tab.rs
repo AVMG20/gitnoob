@@ -347,18 +347,6 @@ impl FileTab {
         }
     }
 
-    /// This tab's diff at `line` (1-based), from the editor's change card.
-    fn show_diff(&mut self, line: u32, staged: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.staged != staged {
-            self.staged = staged;
-            self.sync_diff_source(cx);
-        }
-        self.set_mode(Mode::Diff, window, cx);
-        if let Some(d) = &self.diff {
-            d.update(cx, |d, cx| d.reveal_line(line, cx));
-        }
-    }
-
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == mode && self.has_view() {
             return;
@@ -444,7 +432,7 @@ impl FileTab {
                     if self.blame {
                         editor.update(cx, |e, cx| e.set_blame(true, window, cx));
                     }
-                    let sub = cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+                    let sub = cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, _, cx| match ev {
                         EditorEvent::Edited => cx.emit(FileTabEvent::Edited),
                         EditorEvent::Changed => {
                             this.blame = this.editor.as_ref().is_some_and(|e| e.read(cx).blame.is_some());
@@ -452,7 +440,6 @@ impl FileTab {
                             cx.notify();
                         }
                         EditorEvent::Open(item) => cx.emit(FileTabEvent::Open(item.clone())),
-                        EditorEvent::ShowDiff { line, staged } => this.show_diff(*line, *staged, window, cx),
                     });
                     self.view_subs.push(sub);
                     self.editor = Some(editor);

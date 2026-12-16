@@ -70,9 +70,6 @@ pub enum EditorEvent {
     Changed,
     /// Open something (⌘-click target, blame "Show this file's change").
     Open(CenterItem),
-    /// The change card's "Show in Diff": this tab's diff at a line (1-based), whatever the
-    /// "open changes as a file" setting says.
-    ShowDiff { line: u32, staged: bool },
 }
 
 /// One change against HEAD: new-side lines `start..start+len` (0-based), and the old lines.
@@ -119,6 +116,8 @@ pub struct FileEditor {
     ruler: Option<OverviewRulerDecorationCollection>,
     /// The open change card (index into `changes`).
     card: Option<usize>,
+    /// The card's old lines with their syntax styles, kept while the same lines are shown.
+    card_hl: std::cell::RefCell<Option<(Vec<String>, CardStyles)>>,
     pub blame: Option<Entity<BlameColumn>>,
     goto: Option<Entity<gpui_component::input::InputState>>,
     pending_line: Option<u32>,
@@ -203,6 +202,7 @@ impl FileEditor {
             bars: None,
             ruler: None,
             card: None,
+            card_hl: Default::default(),
             blame: None,
             goto: None,
             pending_line: line,
@@ -1028,11 +1028,20 @@ impl FileEditor {
             ChangeKind::Modified => ("Changed lines", c.accent),
             ChangeKind::Deleted => ("Deleted lines", w.removed),
         };
-        let start = ch.start as u32 + 1;
-        let path = self.path().to_string();
+        let styles = self.card_styles(&ch.old, cx);
         div()
             .id("change-card")
             .occlude()
+            // A click anywhere else closes it; one on another change marker opens that one.
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                let on_marker = this.state.read(cx).hit_test(ev.position).is_some_and(|hit| {
+                    matches!(hit.area, InputHitArea::Gutter { column: Some(gpui_component::input::GutterColumn::Decorations), .. })
+                });
+                if !on_marker {
+                    this.card = None;
+                    cx.notify();
+                }
+            }))
             .w(width)
             .rounded(px(6.))
             .border_1()
@@ -1074,7 +1083,7 @@ impl FileEditor {
                         .py(u(6.))
                         .font_family(code_font(cx))
                         .text_size(code_size(cx))
-                        .children(ch.old.iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { crate::diff_model::expand_tabs(l) }))),
+                        .children(styles.into_iter().map(|(text, hl)| div().whitespace_nowrap().child(StyledText::new(text).with_highlights(hl)))),
                 )
             })
             .when(ch.old.is_empty(), |d| d.child(div().px(u(10.)).py(u(8.)).text_color(c.muted).child("New lines: nothing was here at the last commit.")))
@@ -1088,16 +1097,53 @@ impl FileEditor {
                         d.child(Button::new("card-revert").label("Revert").icon(icon("undo-2")).small().on_click(cx.listener(move |this, _, window, cx| this.revert_change(i, window, cx))))
                             .child(Button::new("card-stage").label("Stage this change").icon(icon("plus")).small().on_click(cx.listener(move |this, _, _, cx| this.stage_change(i, cx))))
                     })
-                    .when(!old_text.is_empty(), |d| {
-                        d.child(Button::new("card-copy").label("Copy old text").ghost().small().on_click(move |_, _, cx| crate::graph_util::copy(old_text.clone(), cx)))
-                    })
                     .child(div().flex_1())
-                    .child(Button::new("card-diff").label("Show in Diff").ghost().small().on_click(cx.listener(move |this, _, _, cx| {
-                        this.card = None;
-                        let staged = this.project.read(cx).status.as_ref().is_some_and(|s| !s.unstaged.iter().any(|e| e.path == path) && s.staged.iter().any(|e| e.path == path));
-                        cx.emit(EditorEvent::ShowDiff { line: start, staged });
-                    }))),
+                    .when(!old_text.is_empty(), |d| {
+                        d.child(Button::new("card-copy").label("Copy").icon(icon("copy")).ghost().small().tooltip("Copy the old lines").on_click(move |_, _, cx| crate::graph_util::copy(old_text.clone(), cx)))
+                    }),
             )
+    }
+}
+
+/// Each old line of a change card, tabs expanded, with its syntax styles.
+type CardStyles = Vec<(String, Vec<(std::ops::Range<usize>, HighlightStyle)>)>;
+
+impl FileEditor {
+    fn card_styles(&self, old: &[String], cx: &App) -> CardStyles {
+        if let Some((key, styles)) = self.card_hl.borrow().as_ref() {
+            if key.as_slice() == old {
+                return styles.clone();
+            }
+        }
+        let lines: Vec<String> = old.iter().map(|l| if l.is_empty() { " ".to_string() } else { crate::diff_model::expand_tabs(l) }).collect();
+        let language = crate::editor_lang::for_path(self.path());
+        // Lines from the middle of a PHP file have no `<?php`, without which tree-sitter reads
+        // them as HTML text.
+        let mut text = if language == "php" && !lines.iter().any(|l| l.contains("<?")) { "<?php\n".to_string() } else { String::new() };
+        let mut spans = Vec::new();
+        for l in &lines {
+            let start = text.len();
+            text.push_str(l);
+            spans.push(start..text.len());
+            text.push('\n');
+        }
+        let theme = gpui_component::ActiveTheme::theme(cx).highlight_theme.clone();
+        let all = crate::editor_lang::highlight(language, &text, 0..text.len(), &theme);
+        let styles: CardStyles = lines
+            .into_iter()
+            .zip(spans)
+            .map(|(line, span)| {
+                let hl = all
+                    .iter()
+                    .filter(|(r, s)| r.start < span.end && r.end > span.start && *s != HighlightStyle::default())
+                    .map(|(r, s)| (r.start.max(span.start) - span.start..r.end.min(span.end) - span.start, *s))
+                    .filter(|(r, _)| r.start < r.end)
+                    .collect();
+                (line, hl)
+            })
+            .collect();
+        *self.card_hl.borrow_mut() = Some((old.to_vec(), styles.clone()));
+        styles
     }
 }
 
