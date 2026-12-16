@@ -1207,7 +1207,8 @@ impl Sidebar {
             .w_full()
             .flex_none()
             .pl(pad)
-            .pr(u(10.))
+            // Room for the scrollbar, so it never sits on a row's trailing buttons.
+            .pr(u(16.))
             .gap(u(7.))
             .text_size(u(13.5))
             .text_color(c.text)

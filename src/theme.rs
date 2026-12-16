@@ -575,13 +575,12 @@ pub fn apply(cx: &mut App) {
         theme.radius_lg = gpui::px(6.);
         theme.shadow = false;
         theme.focus_ring = false;
-        // Thin Zed-style scrollbars that show while the list is hovered or scrolled (macOS's
-        // own setting would only show them mid-scroll, so long lists looked unscrollable).
+        // Thin scrollbars that show while a list scrolls and fade out after.
         // Debug builds can pin them on for screenshots with `GITNOOB_SCROLLBARS=always`.
         theme.scrollbar_mode = if cfg!(debug_assertions) && std::env::var("GITNOOB_SCROLLBARS").is_ok_and(|v| v == "always") {
             gpui_component::scroll::ScrollbarMode::Always
         } else {
-            gpui_component::scroll::ScrollbarMode::Hover
+            gpui_component::scroll::ScrollbarMode::Scrolling
         };
         // Blink briefly after activity, then keep the caret steady: no timer while idle.
         theme.cursor_blink = CursorBlink::blinking(std::time::Duration::from_millis(530))
