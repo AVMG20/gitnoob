@@ -383,6 +383,8 @@ impl Render for Picker {
             PickerMode::Find => None,
         };
         v_flex()
+            // Clicks stop here, not in the editor under it.
+            .occlude()
             .w(u(if find { 560. } else { 680. }))
             // ⌘K: the input and ten rows.
             .max_h(u(if find { 44. + 10. * row_h + 13. } else { 520. }))

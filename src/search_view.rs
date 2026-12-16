@@ -428,6 +428,8 @@ impl SearchView {
             .when(!selected, |el| el.hover(|s| s.bg(c.hover)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.selected = ix;
+                // Keys stay with the search: Enter opens the hit, arrows move on.
+                this.input.update(cx, |i, cx| i.focus(window, cx));
                 this.load_preview(cx);
                 if ev.click_count() >= 2 {
                     this.open_selected(false, window, cx);
@@ -586,6 +588,8 @@ impl Render for SearchView {
         let width = (f32::from(vp.width) - 64.).min(1400. * rem).max(320.);
         let height = (f32::from(vp.height) - 96. * rem - 32.).min(880. * rem).max(240.);
         v_flex()
+            // Clicks stop here: the editor under it would take the focus, and Enter with it.
+            .occlude()
             .w(px(width))
             .h(px(height))
             .bg(c.popover)
