@@ -4,7 +4,7 @@ exclude = ["src-tauri", "vendor/gpui_platform_apple"]
 
 [package]
 name = "gitnoob"
-version = "2.0.2"
+version = "2.0.3"
 description = "An open-source Git client"
 license = "GPL-3.0-only"
 repository = "https://github.com/AVMG20/gitnoob"
