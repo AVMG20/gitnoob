@@ -68,6 +68,10 @@ pub enum FileTabEvent {
     /// Nothing left to show in Diff mode: close quietly.
     Close,
     Open(CenterItem),
+    /// The whole file was staged from its unstaged diff, and `next` is the next unstaged file. A
+    /// preview tab moves on to it, so staging walks through the changes; a kept tab answers with
+    /// `follow_staged` and stays on this file.
+    StagedAway { next: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -296,6 +300,10 @@ impl FileTab {
                 self.staged = false;
                 self.sync_diff_source(cx);
             } else if !self.staged && st.unstaged.is_none() && st.staged.is_some() && !st.conflicted {
+                if let Some(next) = self.next_unstaged(cx) {
+                    cx.emit(FileTabEvent::StagedAway { next });
+                    return;
+                }
                 self.staged = true;
                 self.sync_diff_source(cx);
             } else if !st.changed() {
@@ -306,6 +314,23 @@ impl FileTab {
                 self.set_mode(Mode::File, window, cx);
             }
         }
+        cx.emit(FileTabEvent::Changed);
+        cx.notify();
+    }
+
+    /// The unstaged file after this one (by path, wrapping round), conflicts left out.
+    fn next_unstaged(&self, cx: &App) -> Option<String> {
+        let s = self.project.read(cx).status.clone()?;
+        let here = self.path();
+        let mut paths: Vec<&String> = s.unstaged.iter().map(|e| &e.path).filter(|p| *p != here && !s.conflicted.contains(p)).collect();
+        paths.sort();
+        paths.iter().find(|p| p.as_str() > here).or(paths.first()).map(|p| p.to_string())
+    }
+
+    /// A kept tab whose file was staged: show its staged side.
+    pub fn follow_staged(&mut self, cx: &mut Context<Self>) {
+        self.staged = true;
+        self.sync_diff_source(cx);
         cx.emit(FileTabEvent::Changed);
         cx.notify();
     }
@@ -814,7 +839,7 @@ impl FileTab {
                 .h(u(28.))
                 .when(!modes, |d| d.opacity(0.5))
             })
-            .children(self.action_buttons(&st, cx))
+            .children(self.action_buttons(&st, tight, cx))
             .when(!tight, |d| {
                 d.child(
                     crate::shell_widgets::icon_button("blame", icon("users"))
@@ -827,7 +852,7 @@ impl FileTab {
             .child(self.more_menu(tight.then_some((self.mode == Mode::Diff && !image && can_split, split, blame)), &st, cx))
     }
 
-    fn action_buttons(&self, st: &FileStatus, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn action_buttons(&self, st: &FileStatus, tight: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if self.is_dependency() {
             return out;
@@ -845,10 +870,28 @@ impl FileTab {
                 );
             }
             FileSpec::Work { path } => {
-                // Stage, unstage, discard and delete live in the ⋯ menu (and ⌘S stages).
+                // Discard and delete live in the ⋯ menu. Stage or Unstage, for the side on
+                // screen, sits by the toggle: always in Diff, in File when the bar has room.
                 if st.conflicted {
                     let p = path.clone();
                     out.push(Button::new("resolve").label("Resolve…").small().on_click(cx.listener(move |_, _, _, cx| cx.emit(FileTabEvent::Open(CenterItem::Conflict { path: p.clone() })))).into_any_element());
+                } else if st.changed() && (self.mode == Mode::Diff || !tight) {
+                    let unstage = self.staged && st.staged.is_some();
+                    out.push(
+                        Button::new("stage-file")
+                            .label(if unstage { "Unstage" } else { "Stage" })
+                            .icon(icon(if unstage { "minus" } else { "plus" }))
+                            .small()
+                            .tooltip(if unstage { "Unstage this file" } else { "Stage this file (⌘S)" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if unstage {
+                                    this.run("Unstaging…", |s, p| gitnoob_core::work::unstage(s, &[p]), cx);
+                                } else {
+                                    this.run("Staging…", |s, p| gitnoob_core::work::stage(s, &[p]), cx);
+                                }
+                            }))
+                            .into_any_element(),
+                    );
                 }
             }
         }

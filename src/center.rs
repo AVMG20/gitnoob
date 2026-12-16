@@ -267,6 +267,14 @@ impl Center {
                     }
                 }
                 FileTabEvent::Open(item) => this.open(item.clone(), window, cx),
+                FileTabEvent::StagedAway { next } => {
+                    let Some(i) = this.find(&key) else { return };
+                    if this.tabs[i].preview && this.active == Some(i) {
+                        this.open(CenterItem::WorkFile { path: next.clone(), diff: true, staged: false, line: None, keep: false }, window, cx);
+                    } else if let TabView::File(v) = &this.tabs[i].view {
+                        v.update(cx, |v, cx| v.follow_staged(cx));
+                    }
+                }
             })],
             TabView::Review(v) => vec![cx.subscribe_in(v, window, on_view::<ReviewView>(key))],
             TabView::Conflict(v) => vec![cx.subscribe_in(v, window, on_view::<ConflictView>(key))],
