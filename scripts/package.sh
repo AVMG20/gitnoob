@@ -90,9 +90,10 @@ CONTROL
 MINGW* | MSYS* | CYGWIN*)
   cargo build --release
   nsis=$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")
+  # makensis resolves relative paths from the script's folder: hand it absolute ones.
   "$nsis" -V2 -DVERSION="$VERSION" \
-    -DBIN="$(cygpath -w "$TARGET/release/gitnoob.exe")" \
-    -DICON="$(cygpath -w "$ICONS/icon.ico")" \
+    -DBIN="$(cygpath -w "$(cd "$TARGET/release" && pwd)/gitnoob.exe")" \
+    -DICON="$(cygpath -w "$PWD/$ICONS/icon.ico")" \
     -DOUT="$(cygpath -w "$OUT/gitnoob_${VERSION}_x64-setup.exe")" \
     scripts/windows/installer.nsi
   ;;

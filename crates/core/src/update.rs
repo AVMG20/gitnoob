@@ -412,6 +412,28 @@ mod tests {
         assert!(pick_bundle(&unsigned, true).is_none());
     }
 
+    /// Against the real latest release: its bundle for this platform downloads and its signature
+    /// matches the release key. `cargo test -p gitnoob-core --lib update -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_published_bundle_verifies() {
+        let release = crate::rt::block_on(latest()).unwrap();
+        let bundle = pick_bundle(&release.assets, true).expect("the latest release has no signed bundle for this platform");
+        let (data, sig) = crate::rt::block_on(async {
+            let get = |u: String| async move { reqwest::get(&u).await.unwrap().bytes().await.unwrap() };
+            (get(bundle.url.clone()).await, get(bundle.sig_url.clone()).await)
+        });
+        assert_eq!(verify(&data, &String::from_utf8_lossy(&sig), PUBLIC_KEY), Ok(()));
+        if cfg!(target_os = "macos") {
+            let root = std::env::temp_dir().join(format!("gitnoob-update-live-{}", std::process::id()));
+            let app = root.join("gitnoob.app");
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            assert_eq!(replace_app(&app, &data).unwrap(), app);
+            assert!(app.join("Contents/MacOS/gitnoob").is_file());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_app_is_swapped_in_place() {
