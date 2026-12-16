@@ -125,6 +125,11 @@ pub struct FileEditor {
     /// What is on disk now, while in conflict.
     disk: Option<FileRead>,
     usages: Option<Entity<code_nav::UsagesPopup>>,
+    /// Where the usages popup opens: the ⌘-clicked point, or the caret (⌘J) when `None`.
+    usages_at: Option<Point<Pixels>>,
+    /// The last ⌘-press in the text (position, when), so a ⌘-click's popup opens at the symbol
+    /// clicked rather than at the caret.
+    cmd_press: Option<(Point<Pixels>, std::time::Instant)>,
     /// The subscriptions of the find bar, the usages popup, the go-to-line box and the blame
     /// column: dropped with them, so opening them again and again does not pile up.
     find_sub: Option<Subscription>,
@@ -209,6 +214,8 @@ impl FileEditor {
             caret: (1, 1),
             disk: None,
             usages: None,
+            usages_at: None,
+            cmd_press: None,
             find_sub: None,
             usages_sub: None,
             goto_sub: None,
@@ -909,7 +916,11 @@ impl FileEditor {
                 if let Some(n) = note {
                     self.project.update(cx, |p, cx| p.notify(crate::views::Notice::info(n), cx));
                 }
-                let popup = cx.new(|cx| code_nav::UsagesPopup::new(title, targets, possible, cx));
+                let path = self.path().to_string();
+                let popup = cx.new(|cx| code_nav::UsagesPopup::new(title, targets, possible, &path, cx));
+                // At the ⌘-clicked symbol, or at the caret for ⌘J. (The editor is mid-update
+                // here, so where that is gets worked out when drawing.)
+                self.usages_at = self.cmd_press.take().filter(|(_, at)| at.elapsed() < Duration::from_secs(3)).map(|(p, _)| p);
                 let sub = cx.subscribe_in(&popup, window, |this, _, ev: &code_nav::UsagesEvent, window, cx| {
                     match ev {
                         code_nav::UsagesEvent::Open(t) => cx.emit(EditorEvent::Open(CenterItem::Jump { path: t.path.clone(), line: Some(t.line) })),
@@ -938,6 +949,37 @@ impl FileEditor {
         let line = line.saturating_sub(1);
         self.state.update(cx, |s, cx| s.set_cursor_position(Position::new(line, 0), window, cx));
         self.update_caret(cx);
+        self.reveal_row(line as usize, 0, window, cx);
+    }
+
+    /// Scrolls `row` (0-based) to the middle of the view unless it is in the middle half already. A
+    /// file that just opened has not been laid out yet, and the editor's own scroll-to-caret does
+    /// nothing then (a jump into another file stayed at the top): wait a frame or two for it.
+    fn reveal_row(&mut self, row: usize, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let st = self.state.read(cx);
+        let (Some(lh), Some(visible)) = (st.line_height(), st.visible_row_range()) else {
+            if tries < 10 {
+                cx.on_next_frame(window, move |this, window, cx| this.reveal_row(row, tries + 1, window, cx));
+            }
+            return;
+        };
+        let view_h = f64::from(f32::from(st.input_bounds().size.height));
+        if view_h <= 0.0 {
+            if tries < 10 {
+                cx.on_next_frame(window, move |this, window, cx| this.reveal_row(row, tries + 1, window, cx));
+            }
+            return;
+        }
+        // Already in the middle half of the view: leave the scroll alone.
+        let margin = visible.len() / 4;
+        if row >= visible.start + margin && row + margin < visible.end {
+            return;
+        }
+        let offset = st.text().line_start_offset(row.min(st.text().lines_len().saturating_sub(1)));
+        let display_row = st.display_map().offset_to_display_row(offset, false);
+        let lh = f64::from(f32::from(lh));
+        let y = -(display_row as f64 * lh - (view_h - lh) / 2.0).max(0.0);
+        self.state.update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
     }
 
     pub fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1116,32 +1158,9 @@ impl FileEditor {
             }
         }
         let lines: Vec<String> = old.iter().map(|l| if l.is_empty() { " ".to_string() } else { crate::diff_model::expand_tabs(l) }).collect();
-        let language = crate::editor_lang::for_path(self.path());
-        // Lines from the middle of a PHP file have no `<?php`, without which tree-sitter reads
-        // them as HTML text.
-        let mut text = if language == "php" && !lines.iter().any(|l| l.contains("<?")) { "<?php\n".to_string() } else { String::new() };
-        let mut spans = Vec::new();
-        for l in &lines {
-            let start = text.len();
-            text.push_str(l);
-            spans.push(start..text.len());
-            text.push('\n');
-        }
         let theme = gpui_component::ActiveTheme::theme(cx).highlight_theme.clone();
-        let all = crate::editor_lang::highlight(language, &text, 0..text.len(), &theme);
-        let styles: CardStyles = lines
-            .into_iter()
-            .zip(spans)
-            .map(|(line, span)| {
-                let hl = all
-                    .iter()
-                    .filter(|(r, s)| r.start < span.end && r.end > span.start && *s != HighlightStyle::default())
-                    .map(|(r, s)| (r.start.max(span.start) - span.start..r.end.min(span.end) - span.start, *s))
-                    .filter(|(r, _)| r.start < r.end)
-                    .collect();
-                (line, hl)
-            })
-            .collect();
+        let hl = crate::editor_lang::highlight_lines(crate::editor_lang::for_path(self.path()), &lines, &theme);
+        let styles: CardStyles = lines.into_iter().zip(hl).collect();
         *self.card_hl.borrow_mut() = Some((old.to_vec(), styles.clone()));
         styles
     }
@@ -1308,6 +1327,11 @@ impl Render for FileEditor {
                             .right_0()
                             .left(px(blame_w))
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_gutter_click))
+                            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                                if ev.modifiers.platform || ev.modifiers.control {
+                                    this.cmd_press = Some((ev.position, std::time::Instant::now()));
+                                }
+                            }))
                             .child(Editor::new(&self.state).appearance(false).font_family(code_font(cx)).text_size(code_size(cx)).size_full()),
                     )
                     .children(self.blame.clone().map(|b| div().absolute().top_0().bottom_0().left_0().w(px(blame_w)).child(b)))
@@ -1326,7 +1350,16 @@ impl Render for FileEditor {
                         let card = self.render_card(i, width, cx);
                         d.child(crate::row_pinned::row_pinned(self.state.clone(), first, last, between, card))
                     })
-                    .when_some(self.usages.clone(), |d, popup| d.child(div().absolute().top(u(40.)).left_0().right_0().flex().justify_center().child(popup)))
+                    .when_some(self.usages.clone(), |d, popup| {
+                        let st = self.state.read(cx);
+                        let pressed = self.usages_at.and_then(|p| st.hit_test(p)).and_then(|h| match h.area {
+                            InputHitArea::Text { offset, .. } => Some(offset),
+                            _ => None,
+                        });
+                        let at = pressed.unwrap_or_else(|| st.cursor()).min(st.text().len());
+                        let row = st.text().offset_to_position(at).line as usize;
+                        d.child(crate::row_pinned::row_pinned(self.state.clone(), row, row, false, popup).at(at))
+                    })
                     .when_some(self.goto.clone(), |d, input| {
                         d.child(
                             div().absolute().top(u(10.)).right(u(24.)).w(u(220.)).p(u(6.)).rounded(px(6.)).bg(c.popover).border_1().border_color(c.border).shadow_lg().child(

@@ -14,11 +14,20 @@ pub struct RowPinned {
     /// Under `last` (or above `first` when there is no room below). For a deletion, which sits
     /// between two rows, both are the row after it and the overlay opens on its top edge.
     between: bool,
+    /// Line it up under this byte offset (a symbol) instead of the start of the text.
+    at: Option<usize>,
     child: AnyElement,
 }
 
 pub fn row_pinned(state: Entity<EditorState>, first: usize, last: usize, between: bool, child: impl IntoElement) -> RowPinned {
-    RowPinned { state, first, last, between, child: child.into_any_element() }
+    RowPinned { state, first, last, between, at: None, child: child.into_any_element() }
+}
+
+impl RowPinned {
+    pub fn at(mut self, offset: usize) -> Self {
+        self.at = Some(offset);
+        self
+    }
 }
 
 pub struct Layout {
@@ -47,7 +56,7 @@ impl Element for RowPinned {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Layout, window: &mut Window, cx: &mut App) -> bool {
         let st = self.state.read(cx);
         let view = st.input_bounds();
-        let left = view.left() + st.line_number_width() + px(4.);
+        let text_left = view.left() + st.line_number_width() + px(4.);
         let first = st.row_bounds(self.first);
         let last = st.row_bounds(self.last);
         let size = window.layout_bounds(layout.child).size;
@@ -63,8 +72,11 @@ impl Element for RowPinned {
             (Some(y), _) if y + size.height <= view.bottom() => y,
             (_, Some(y)) if y - size.height >= view.top() => y - size.height,
             (Some(y), _) | (_, Some(y)) => y.min(view.bottom() - size.height).max(view.top()),
-            (None, None) => return false,
+            (None, None) => return false
         };
+        // Under the symbol when there is one, kept inside the editor.
+        let left = self.at.and_then(|o| st.range_to_bounds(&(o..o))).map_or(text_left, |b| b.left() - px(12.));
+        let left = left.min(view.right() - size.width - px(12.)).max(text_left);
         let offset = point(left, top) - bounds.origin;
         window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
         true

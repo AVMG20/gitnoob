@@ -78,8 +78,14 @@ pub fn run(app: WeakEntity<GitnoobApp>, window: &mut Window, cx: &mut App) {
                     let m = Modifiers { shift: has("shift"), platform: has("cmd"), control: has("ctrl"), alt: has("alt"), ..Default::default() };
                     let button = if cmd == "rclick" { MouseButton::Right } else { MouseButton::Left };
                     let position = point(px(x), px(y));
+                    // Hover first and give it a moment: a ⌘-hover looks the link up before the click.
+                    cx.update(|window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: m }), cx);
+                        window.draw(cx).clear(cx);
+                    })
+                    .ok();
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                     for e in [
-                        PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: m }),
                         PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: m, click_count: 1, first_mouse: false }),
                         PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: m, click_count: 1 }),
                     ] {

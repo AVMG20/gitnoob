@@ -124,6 +124,31 @@ pub fn highlight(language: &str, text: &str, range: Range<usize>, theme: &Highli
     styles
 }
 
+/// Highlights short lines lifted out of a file (a change card's old lines, usage snippets) as
+/// one snippet, and hands back each line's styles. Lines from the middle of a PHP file have no
+/// `<?php`, without which tree-sitter reads them as HTML text, so one is put in front.
+pub fn highlight_lines(language: &str, lines: &[String], theme: &HighlightTheme) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
+    let mut text = if language == "php" && !lines.iter().any(|l| l.contains("<?")) { "<?php\n".to_string() } else { String::new() };
+    let mut spans = Vec::with_capacity(lines.len());
+    for l in lines {
+        let start = text.len();
+        text.push_str(l);
+        spans.push(start..text.len());
+        text.push('\n');
+    }
+    let all = highlight(language, &text, 0..text.len(), theme);
+    spans
+        .into_iter()
+        .map(|span| {
+            all.iter()
+                .filter(|(r, s)| r.start < span.end && r.end > span.start && *s != HighlightStyle::default())
+                .map(|(r, s)| (r.start.max(span.start) - span.start..r.end.min(span.end) - span.start, *s))
+                .filter(|(r, _)| r.start < r.end)
+                .collect()
+        })
+        .collect()
+}
+
 /// The highlighter language for a path ("text" when there is none).
 pub fn for_path(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);

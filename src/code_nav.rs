@@ -464,6 +464,12 @@ pub struct UsagesPopup {
     pub open_possible: bool,
     pub selected: usize,
     pub focus: FocusHandle,
+    /// The file the popup was opened from (its rows say "this file").
+    here: String,
+    /// The symbol, picked out in each snippet.
+    symbol: Option<String>,
+    /// Each target's line, trimmed and syntax-coloured, by (path, line).
+    snippets: HashMap<(String, u32), (SharedString, Vec<(std::ops::Range<usize>, HighlightStyle)>)>,
 }
 
 pub enum UsagesEvent {
@@ -476,7 +482,7 @@ impl EventEmitter<UsagesEvent> for UsagesPopup {}
 actions!(usages_popup, [UpRow, DownRow, Confirm, Dismiss]);
 
 impl UsagesPopup {
-    pub fn new(title: String, targets: Vec<Target>, possible: Vec<Target>, cx: &mut Context<Self>) -> Self {
+    pub fn new(title: String, targets: Vec<Target>, possible: Vec<Target>, here: &str, cx: &mut Context<Self>) -> Self {
         static KEYS: std::sync::Once = std::sync::Once::new();
         KEYS.call_once(|| {
             cx.bind_keys([
@@ -487,7 +493,41 @@ impl UsagesPopup {
             ]);
         });
         let open_possible = targets.is_empty();
-        Self { title, targets, possible, open_possible, selected: 0, focus: cx.focus_handle() }
+        // "Usages of Name · 4", "Definitions of Name · 2".
+        let symbol = title.split_once(" of ").map(|(_, rest)| rest.split(" ·").next().unwrap_or(rest).trim().to_string()).filter(|s| !s.is_empty() && !s.contains(' '));
+        let theme = { let app: &App = cx; gpui_component::ActiveTheme::theme(app).highlight_theme.clone() };
+        let mut by_lang: HashMap<&'static str, Vec<&Target>> = HashMap::new();
+        for t in targets.iter().chain(possible.iter()).take(300) {
+            by_lang.entry(crate::editor_lang::for_path(&t.path)).or_default().push(t);
+        }
+        let mut snippets = HashMap::new();
+        for (lang, list) in by_lang {
+            let lines: Vec<String> = list.iter().map(|t| crate::diff_model::expand_tabs(t.text.trim())).collect();
+            let styles = crate::editor_lang::highlight_lines(lang, &lines, &theme);
+            for ((t, line), hl) in list.iter().zip(lines).zip(styles) {
+                snippets.insert((t.path.clone(), t.line), (SharedString::from(line), hl));
+            }
+        }
+        Self { title, targets, possible, open_possible, selected: 0, focus: cx.focus_handle(), here: here.to_string(), symbol, snippets }
+    }
+
+    /// A target's line with the symbol picked out over its syntax colours.
+    fn snippet(&self, t: &Target, cx: &App) -> StyledText {
+        let Some((text, hl)) = self.snippets.get(&(t.path.clone(), t.line)) else {
+            return StyledText::new(SharedString::from(t.text.trim().to_string()));
+        };
+        let mut marks = Vec::new();
+        if let Some(sym) = &self.symbol {
+            let c = ui(cx);
+            let mark = HighlightStyle { background_color: Some(c.accent_soft), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+            let mut from = 0;
+            while let Some(i) = text[from..].find(sym.as_str()) {
+                let a = from + i;
+                marks.push((a..a + sym.len(), mark));
+                from = a + sym.len();
+            }
+        }
+        StyledText::new(text.clone()).with_highlights(crate::diff_model::merge(hl.clone(), marks))
     }
 
     fn rows(&self) -> Vec<Option<&Target>> {
@@ -535,8 +575,8 @@ impl Render for UsagesPopup {
             .key_context("UsagesPopup")
             .track_focus(&self.focus)
             .occlude()
-            .w(u(500.))
-            .max_h(u(380.))
+            .w(u(640.))
+            .max_h(u(460.))
             .rounded(px(6.))
             .border_1()
             .border_color(c.border)
@@ -558,16 +598,15 @@ impl Render for UsagesPopup {
             .child(
                 div().id("usages-list").flex_1().overflow_y_scroll().py(u(4.)).children(rows.into_iter().enumerate().map(|(i, row)| {
                     let selected = i == self.selected;
-                    let base = h_flex()
-                        .id(("usage", i))
-                        .h(u(30.))
-                        .px(u(12.))
-                        .gap(u(8.))
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(c.selected))
-                        .when(!selected, |d| d.hover(|s| s.bg(c.hover)));
                     match row {
-                        None => base
+                        None => h_flex()
+                            .id(("usage", i))
+                            .h(u(30.))
+                            .px(u(12.))
+                            .gap(u(8.))
+                            .cursor_pointer()
+                            .when(selected, |d| d.bg(c.selected))
+                            .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
                             .child(crate::diff_style::icon(if open { "chevron-down" } else { "chevron-right" }).size(u(12.)).text_color(c.muted))
                             .child(div().text_color(c.muted).child(format!("Possible ({possible_count})")))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -578,19 +617,41 @@ impl Render for UsagesPopup {
                         Some(t) => {
                             let name = t.path.rsplit('/').next().unwrap_or(&t.path).to_string();
                             let folder = t.path.rsplit_once('/').map(|(f, _)| f.to_string()).unwrap_or_default();
-                            let tag = t.label.clone().or_else(|| if t.dependency || t.path.starts_with('~') { Some("dependency".into()) } else if is_test(&t.path) { Some("test".into()) } else { None });
+                            let tag = t.label.clone().or_else(|| if t.path == self.here { Some("this file".into()) } else if t.dependency || t.path.starts_with('~') { Some("dependency".into()) } else if is_test(&t.path) { Some("test".into()) } else { None });
                             let t2 = t.clone();
-                            base.child(div().flex_none().font_weight(FontWeight::MEDIUM).child(format!("{name}:{}", t.line)))
-                                .child(div().flex_none().max_w(u(140.)).truncate().text_size(u(12.)).text_color(c.muted).child(folder))
-                                .child(div().flex_1().min_w_0().truncate().font_family(crate::diff_style::code_font(cx)).text_size(u(12.)).text_color(c.muted).child(t.text.clone()))
-                                .when_some(tag, |d, tag| d.child(div().flex_none().px(u(5.)).rounded(px(3.)).bg(c.elevated).text_size(u(11.)).text_color(c.muted).child(tag)))
+                            // Two lines: where (file, line, folder), then the line itself.
+                            h_flex()
+                                .id(("usage", i))
+                                .px(u(12.))
+                                .py(u(7.))
+                                .gap(u(10.))
+                                .items_start()
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(c.selected))
+                                .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
+                                .child(div().pt(u(2.)).child(crate::file_icons::element(&name, 14., true, c.muted)))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(u(3.))
+                                        .child(
+                                            h_flex()
+                                                .gap(u(6.))
+                                                .min_w_0()
+                                                .child(h_flex().flex_none().child(div().font_weight(FontWeight::MEDIUM).child(name)).child(div().text_color(c.muted).child(format!(":{}", t.line))))
+                                                .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(c.placeholder).child(folder))
+                                                .when_some(tag, |d, tag| d.child(div().flex_none().px(u(6.)).py(u(1.)).rounded(px(3.)).bg(c.elevated).text_size(u(11.)).text_color(c.muted).child(tag))),
+                                        )
+                                        .child(div().min_w_0().truncate().font_family(crate::diff_style::code_font(cx)).text_size(u(12.5)).text_color(c.text).child(self.snippet(&t, cx))),
+                                )
                                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(UsagesEvent::Open(t2.clone()))))
                                 .into_any_element()
                         }
                     }
                 })),
             )
-            .child(div().h(u(28.)).px(u(12.)).flex().items_center().border_t_1().border_color(c.border).text_size(u(12.)).text_color(c.placeholder).child("↵ open · ⌘[ goes back"))
+            .child(div().h(u(28.)).px(u(12.)).flex().items_center().border_t_1().border_color(c.border).text_size(u(12.)).text_color(c.placeholder).child("↑↓ pick · ↵ open · Esc close · ⌘[ goes back"))
     }
 }
 
