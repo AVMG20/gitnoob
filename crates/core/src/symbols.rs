@@ -2191,23 +2191,41 @@ pub fn quick_info(
             crate::complete::script_variable_at(&root, path, &current, byte)
         };
         if let Some(local) = local {
-            return Ok(Some(local_info(
-                path,
-                local,
-                lang_of(path) == Some(Lang::Php),
-            )));
+            // Only a type is worth a hover: the line that assigns it is
+            // usually the one being looked at, or one scroll away.
+            let php = lang_of(path) == Some(Lang::Php);
+            if local.class.is_none() && !(local.parameter && typed_parameter(&local.declaration, php)) {
+                return Ok(None);
+            }
+            return Ok(Some(local_info(path, local, php)));
         }
     }
     let Some(at) = symbol_at(state, path, offset, text)? else {
         return Ok(None);
     };
     let root = state.path()?;
+    // What ⌘-click follows first: through a class's members, a facade and
+    // into vendor, where the index does not look.
+    let exact = if at.definition {
+        None
+    } else {
+        crate::deps::dependency_definition(&root, path, offset, text)
+            .ok()
+            .flatten()
+            .filter(|jump| jump.note.is_none())
+    };
     let (place, line, kind, count) = if at.definition {
         (path.to_string(), at.line, at.kind, 1)
+    } else if let Some(jump) = exact {
+        (jump.path, jump.line, jump.kind, 1)
     } else {
         let found = definitions(state, &at.name, Some(path), Some(at.shape))?;
         let Some(pick) = found.iter().find(|one| one.path == path).or(found.first()) else {
-            return Ok(None);
+            // A function PHP itself has: `min`, `array_map`.
+            let builtin = lang_of(path) == Some(Lang::Php)
+                && at.kind == "call"
+                && matches!(at.shape, Shape::Plain);
+            return Ok(builtin.then(|| php_builtin(&at.name)).flatten());
         };
         (pick.path.clone(), pick.line, pick.kind, found.len() as u32)
     };
@@ -2237,6 +2255,46 @@ pub fn quick_info(
 /// The hover for a local variable: `User $user` in PHP, `const user: User`
 /// in a script, with the class's namespace above it; the line that declares
 /// it when its class is not known.
+/// PHP's own function `name` from the table `scripts/php-builtins.php`
+/// writes: its signature and the first sentence of its manual entry.
+pub fn php_builtin(name: &str) -> Option<QuickInfo> {
+    static TABLE: &str = include_str!("php_builtins.tsv");
+    let name = name.trim_start_matches('\\');
+    let line = TABLE.lines().find(|line| {
+        line.split('\t')
+            .next()
+            .is_some_and(|one| one.eq_ignore_ascii_case(name))
+    })?;
+    let mut parts = line.split('\t');
+    let name = parts.next()?.to_string();
+    let signature = parts.next()?.to_string();
+    let doc = parts.next().unwrap_or("").to_string();
+    Some(QuickInfo {
+        name,
+        kind: "function",
+        path: String::new(),
+        line: 0,
+        signature,
+        doc,
+        count: 1,
+        container: "PHP".to_string(),
+    })
+}
+
+/// Whether a parameter as written says its type: `User $user`, `cart: Cart`.
+fn typed_parameter(declaration: &str, php: bool) -> bool {
+    if !php {
+        return declaration.contains(':');
+    }
+    let before = declaration.split('$').next().unwrap_or("");
+    before.split_whitespace().any(|word| {
+        !matches!(
+            word.trim_matches(['&', '.']),
+            "" | "public" | "private" | "protected" | "readonly"
+        )
+    })
+}
+
 fn local_info(path: &str, local: crate::deps::LocalInfo, php: bool) -> QuickInfo {
     let short = |class: &str| {
         class

@@ -8660,6 +8660,23 @@ class Checkout
     assert_eq!(info.signature, "public function plain(): void");
     assert_eq!(info.doc, "");
 
+    // A function PHP has itself: its signature and the manual's first line.
+    let builtin = "<?php\n$low = min(3, 4);\n$text = (string) $low;\n";
+    let offset = builtin.find("min(").unwrap() as u32 + 1;
+    let info = symbols::quick_info(&state, "app/Billing/Checkout.php", offset, Some(builtin))
+        .unwrap()
+        .expect("quick info for a built-in");
+    assert_eq!(
+        (info.signature.as_str(), info.doc.as_str(), info.path.as_str()),
+        ("function min(mixed $value, mixed ...$values): mixed", "Find lowest value", "")
+    );
+    // A cast says what a variable holds.
+    let offset = builtin.find("$text").unwrap() as u32 + 2;
+    let info = symbols::quick_info(&state, "app/Billing/Checkout.php", offset, Some(builtin))
+        .unwrap()
+        .expect("quick info for a cast");
+    assert_eq!(info.signature, "string $text");
+
     // Nothing for a word that is not a name with a definition.
     let offset = caller.find("namespace").unwrap() as u32 + 1;
     assert!(
@@ -10032,6 +10049,15 @@ fn a_facade_method_goes_to_the_class_its_method_tag_names() {
         (client, line_in(&sandbox, client, "function spreadsheet"))
     );
     assert!(jump.note.is_none());
+    // The hover reads the same method, there in vendor.
+    let offset = SYNC_SHEET.find("spreadsheet").unwrap() as u32 + 2;
+    let info = symbols::quick_info(&sandbox.state(), path, offset, Some(SYNC_SHEET))
+        .unwrap()
+        .expect("hover through a facade");
+    assert_eq!(
+        (info.path.as_str(), info.signature.as_str()),
+        (client, "public function spreadsheet(string $id): static")
+    );
 
     // A facade that says nothing about where its methods are: the facade,
     // and a word about why.
@@ -14529,7 +14555,9 @@ class Checkout
         $other = $this->find();
         $fresh = new User();
         $count = 3;
-        $user->save($other, $fresh, $count, $plain);
+        $status = Status::tryFrom('open');
+        $data = $user->load();
+        $user->save($other, $fresh, $count, $plain, $status, $data);
     }
 }
 "#;
@@ -14540,6 +14568,16 @@ class Checkout
         "<?php\nnamespace App\\Models;\n\nclass User\n{\n    public function save(): void {}\n}\n",
     );
     put(&sandbox, "app/Billing/Checkout.php", php);
+    put(
+        &sandbox,
+        "composer.json",
+        r#"{"autoload": {"psr-4": {"App\\": "app/"}}}"#,
+    );
+    put(
+        &sandbox,
+        "app/Billing/Status.php",
+        "<?php\nnamespace App\\Billing;\n\nenum Status: string\n{\n    case Open = 'open';\n}\n",
+    );
     put(
         &sandbox,
         "src/cart.ts",
@@ -14578,11 +14616,24 @@ class Checkout
         hover(php_path, php, "$other = ", 2).signature,
         "User $other"
     );
-    // Nothing known: the line that brings it in.
+    assert_eq!(
+        hover(php_path, php, "$status = ", 2).signature,
+        "Status $status"
+    );
+    // Nothing known: no hover, the assignment alone tells nothing new.
+    let none = |path: &str, text: &str, needle: &str, skip: usize| {
+        let offset = text[..text.find(needle).unwrap() + skip]
+            .encode_utf16()
+            .count() as u32;
+        symbols::quick_info(&state, path, offset, None).unwrap()
+    };
     assert_eq!(
         hover(php_path, php, "$count, $plain", 2).signature,
-        "$count = 3;"
+        "int $count"
     );
+    assert_eq!(none(php_path, php, "$data);", 2), None);
+    assert_eq!(none(php_path, php, "$data = ", 2), None);
+    assert_eq!(none(php_path, php, "$plain, $status, $data", 2), None);
 
     assert_eq!(
         hover("src/total.ts", ts, "copy.sum", 1).signature,
@@ -14592,10 +14643,8 @@ class Checkout
         hover("src/total.ts", ts, "cart, n", 1).signature,
         "cart: Cart"
     );
-    assert_eq!(
-        hover("src/total.ts", ts, "n, plain", 0).signature,
-        "let n = 3"
-    );
+    assert_eq!(none("src/total.ts", ts, "n, plain", 0), None);
+    assert_eq!(none("src/total.ts", ts, "plain)\n", 1), None);
 
     // Rust: on the `let` itself, as on its uses.
     let rust =

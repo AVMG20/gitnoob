@@ -145,6 +145,11 @@ pub fn resolve(s: &AppState, path: &str, offset: u32, text: &str) -> Result<Opti
     let found = gitnoob_core::symbols::definitions(s, &sym.name, Some(path), Some(sym.shape))?;
     let mut targets: Vec<Target> = found.into_iter().map(|l| target(l.path, l.line, l.text, false, None)).collect();
     rank(&mut targets);
+    // A function PHP has itself has no file to open: no link at all, its hover says what it is.
+    let builtin = ext == "php" && sym.kind == "call" && matches!(sym.shape, gitnoob_core::symbols::Shape::Plain);
+    if targets.is_empty() && builtin && gitnoob_core::symbols::php_builtin(&sym.name).is_some() {
+        return Ok(None);
+    }
     Ok(Some(match targets.len() {
         0 => Nav::Note(format!("No definition of {} in this repository", sym.name)),
         1 => Nav::One(targets.remove(0), None),
@@ -195,6 +200,7 @@ impl HoverProvider for Hover_ {
             "php" => "php_only",
             l => l,
         };
+        let own = path.clone();
         let task = self.project.read(cx).call(cx, move |s| gitnoob_core::symbols::quick_info(s, &path, off, Some(&rope.to_string())));
         cx.spawn(async move |_| {
             let Ok(Some(info)) = task.await else { return Ok(None) };
@@ -207,7 +213,15 @@ impl HoverProvider for Hover_ {
                 md.push_str(info.doc.trim());
                 md.push('\n');
             }
-            let place = if info.container.is_empty() { format!("{}:{}", info.path, info.line) } else { format!("{} · {}:{}", info.container, info.path, info.line) };
+            let place = if info.path.is_empty() {
+                format!("{} built-in", info.container)
+            } else if info.path == own && info.container.is_empty() {
+                format!("Line {} of this file", info.line)
+            } else if info.container.is_empty() {
+                format!("{}:{}", info.path, info.line)
+            } else {
+                format!("{} · {}:{}", info.container, info.path, info.line)
+            };
             md.push_str(&format!("\n*{place}*"));
             if info.count > 1 {
                 md.push_str(&format!(" · {} definitions", info.count));

@@ -674,6 +674,8 @@ struct ClassDecl {
     /// What a facade's `getFacadeAccessor` returns, when it is `X::class`.
     accessor: Option<String>,
     imports: PhpImports,
+    /// An enum: a backed one has `from` and `tryFrom` without declaring them.
+    is_enum: bool,
 }
 
 fn visibility_of(node: Node, source: &str) -> &'static str {
@@ -750,6 +752,7 @@ fn class_decl(node: Node, source: &str, path: &str, imports: &PhpImports) -> Opt
         doc: None,
         accessor: None,
         imports: imports.clone(),
+        is_enum: node.kind() == "enum_declaration",
     };
     // `namespace\Name` is the class itself, wherever the file's namespace is.
     decl.fqn = if imports.namespace.is_empty() {
@@ -1753,7 +1756,13 @@ fn php_type(scope: &Here, node: Node, depth: usize) -> Option<String> {
             let name = node
                 .child_by_field_name("name")
                 .filter(|n| n.kind() == "name")?;
-            member_returns(scope, &class, text_of(name, source), Want::Method)
+            let name = text_of(name, source);
+            member_returns(scope, &class, name, Want::Method).or_else(|| {
+                // `Status::from('x')` and `tryFrom`, which every backed enum has.
+                (matches!(name, "from" | "tryFrom")
+                    && find_decl(scope.root, &class, scope.here()).is_some_and(|decl| decl.is_enum))
+                .then_some(class)
+            })
         }
         "object_creation_expression" => {
             let name = named_children(node)
@@ -1789,6 +1798,31 @@ fn php_type(scope: &Here, node: Node, depth: usize) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The scalar type a cast or a literal plainly has: `(string) $x`, `3`, `[]`.
+fn php_scalar(node: Node, source: &str) -> Option<String> {
+    let ty = match node.kind() {
+        "cast_expression" => {
+            let ty = node.child_by_field_name("type")?;
+            match text_of(ty, source).to_ascii_lowercase().as_str() {
+                "string" => "string",
+                "int" | "integer" => "int",
+                "float" | "double" | "real" => "float",
+                "bool" | "boolean" => "bool",
+                "array" => "array",
+                _ => return None,
+            }
+        }
+        "integer" => "int",
+        "float" => "float",
+        "string" | "encapsed_string" | "heredoc" | "nowdoc" => "string",
+        "boolean" => "bool",
+        "array_creation_expression" => "array",
+        "parenthesized_expression" => return php_scalar(named_children(node).into_iter().next()?, source),
+        _ => return None,
+    };
+    Some(ty.to_string())
 }
 
 /// What a member of `class` gives back: a method's return type or a
@@ -2717,6 +2751,18 @@ pub fn php_variable_at(root: &Path, path: &str, text: &str, byte: usize) -> Opti
         }
         None => php_type(&scope, node, 0),
     };
+    // Else a scalar the first assignment plainly gives: a cast or a literal.
+    let class = class.or_else(|| {
+        let first = match declared {
+            Some((at, false)) => at,
+            Some((_, true)) => return None,
+            None => assigned?,
+        };
+        (first.kind() == "assignment_expression")
+            .then(|| first.child_by_field_name("right"))
+            .flatten()
+            .and_then(|right| php_scalar(right, text))
+    });
     let (line, declaration, parameter) = match declared {
         Some((at, true)) => (
             at.start_position().row as u32 + 1,

@@ -1,0 +1,778 @@
+abs	function abs(int|float $num): int|float	Absolute value
+acos	function acos(float $num): float	Arc cosine
+acosh	function acosh(float $num): float	Inverse hyperbolic cosine
+addcslashes	function addcslashes(string $string, string $characters): string	Quote string with slashes in a C style
+addslashes	function addslashes(string $string): string	Quote string with slashes
+array_all	function array_all(array $array, callable $callback): bool	Checks if all array elements satisfy a callback function.
+array_any	function array_any(array $array, callable $callback): bool	Checks if at least one array element satisfies a callback function array_any returns true, if the given callback returns true for any element.
+array_change_key_case	function array_change_key_case(array $array, int $case = CASE_LOWER): array	Changes the case of all keys in an array
+array_chunk	function array_chunk(array $array, int $length, bool $preserve_keys = false): array	Split an array into chunks
+array_column	function array_column(array $array, string|int|null $column_key, string|int|null $index_key = null): array	Return the values from a single column in the input array
+array_combine	function array_combine(array $keys, array $values): array	Creates an array by using one array for keys and another for its values
+array_count_values	function array_count_values(array $array): array	Counts all the values of an array
+array_diff	function array_diff(array $array, array ...$arrays): array	Computes the difference of arrays
+array_diff_assoc	function array_diff_assoc(array $array, array ...$arrays): array	Computes the difference of arrays with additional index check
+array_diff_key	function array_diff_key(array $array, array ...$arrays): array	Computes the difference of arrays using keys for comparison
+array_diff_uassoc	function array_diff_uassoc(array $array, ...$rest): array	Computes the difference of arrays with additional index check which is performed by a user supplied callback function
+array_diff_ukey	function array_diff_ukey(array $array, ...$rest): array	Computes the difference of arrays using a callback function on the keys for comparison
+array_fill	function array_fill(int $start_index, int $count, mixed $value): array	Fill an array with values
+array_fill_keys	function array_fill_keys(array $keys, mixed $value): array	Fill an array with values, specifying keys
+array_filter	function array_filter(array $array, ?callable $callback = null, int $mode = 0): array	Iterates over each value in the array passing them to the callback function.
+array_find	function array_find(array $array, callable $callback): mixed	Returns the first element satisfying a callback function array_find returns the value of the first element of an array for which the given callback returns true.
+array_find_key	function array_find_key(array $array, callable $callback): mixed	Checks if at least one array element satisfies a callback function.
+array_flip	function array_flip(array $array): array	Exchanges all keys with their associated values in an array
+array_intersect	function array_intersect(array $array, array ...$arrays): array	Computes the intersection of arrays
+array_intersect_assoc	function array_intersect_assoc(array $array, array ...$arrays): array	Computes the intersection of arrays with additional index check
+array_intersect_key	function array_intersect_key(array $array, array ...$arrays): array	Computes the intersection of arrays using keys for comparison
+array_intersect_uassoc	function array_intersect_uassoc(array $array, ...$rest): array	Computes the intersection of arrays with additional index check, compares indexes by a callback function
+array_intersect_ukey	function array_intersect_ukey(array $array, ...$rest): array	Computes the intersection of arrays using a callback function on the keys for comparison
+array_is_list	function array_is_list(array $array): bool	Checks whether a given array is a list Determines if the given array is a list.
+array_key_exists	function array_key_exists($key, array $array): bool	Checks if the given key or index exists in the array
+array_key_first	function array_key_first(array $array): string|int|null	Gets the first key of an array Get the first key of the given array without affecting the internal array pointer.
+array_key_last	function array_key_last(array $array): string|int|null	Gets the last key of an array Get the last key of the given array without affecting the internal array pointer.
+array_keys	function array_keys(array $array, mixed $filter_value, bool $strict = false): array	Return all the keys or a subset of the keys of an array
+array_map	function array_map(?callable $callback, array $array, array ...$arrays): array	Applies the callback to the elements of the given arrays
+array_merge	function array_merge(array ...$arrays): array	Merges the elements of one or more arrays together (if the input arrays have the same string keys, then the later value for that key will overwrite the previous one; if the arrays contain numeric keys, the later value will be appended) Since 7.4.0 this function can be called without any parameter, and it will return empty array.
+array_merge_recursive	function array_merge_recursive(array ...$arrays): array	Merge two or more arrays recursively
+array_multisort	function array_multisort(&$array, &...$rest): bool	Sort multiple or multi-dimensional arrays
+array_pad	function array_pad(array $array, int $length, mixed $value): array	Pad array to the specified length with a value
+array_pop	function array_pop(array &$array): mixed	Pop the element off the end of array
+array_product	function array_product(array $array): int|float	Calculate the product of values in an array
+array_push	function array_push(array &$array, mixed ...$values): int	Push elements onto the end of array Since 7.3.0 this function can be called with only one parameter.
+array_rand	function array_rand(array $array, int $num = 1): array|string|int	Pick one or more random keys out of an array
+array_reduce	function array_reduce(array $array, callable $callback, mixed $initial = null): mixed	Iteratively reduce the array to a single value using a callback function
+array_replace	function array_replace(array $array, array ...$replacements): array	array_replace() replaces the values of the first array with the same values from all the following arrays.
+array_replace_recursive	function array_replace_recursive(array $array, array ...$replacements): array	Replaces elements from passed arrays into the first array recursively
+array_reverse	function array_reverse(array $array, bool $preserve_keys = false): array	Return an array with elements in reverse order
+array_search	function array_search(mixed $needle, array $haystack, bool $strict = false): string|int|false	Searches the array for a given value and returns the first corresponding key if successful
+array_shift	function array_shift(array &$array): mixed	Shift an element off the beginning of array
+array_slice	function array_slice(array $array, int $offset, ?int $length = null, bool $preserve_keys = false): array	Extract a slice of the array
+array_splice	function array_splice(array &$array, int $offset, ?int $length = null, mixed $replacement = array ( )): array	Remove a portion of the array and replace it with something else
+array_sum	function array_sum(array $array): int|float	Calculate the sum of values in an array
+array_udiff	function array_udiff(array $array, ...$rest): array	Computes the difference of arrays by using a callback function for data comparison
+array_udiff_assoc	function array_udiff_assoc(array $array, ...$rest): array	Computes the difference of arrays with additional index check, compares data by a callback function
+array_udiff_uassoc	function array_udiff_uassoc(array $array, ...$rest): array	Computes the difference of arrays with additional index check, compares data and indexes by a callback function
+array_uintersect	function array_uintersect(array $array, ...$rest): array	Computes the intersection of arrays, compares data by a callback function
+array_uintersect_assoc	function array_uintersect_assoc(array $array, ...$rest): array	Computes the intersection of arrays with additional index check, compares data by a callback function
+array_uintersect_uassoc	function array_uintersect_uassoc(array $array, ...$rest): array	Computes the intersection of arrays with additional index check, compares data and indexes by separate callback functions
+array_unique	function array_unique(array $array, int $flags = SORT_STRING): array	Removes duplicate values from an array
+array_unshift	function array_unshift(array &$array, mixed ...$values): int	Prepend elements to the beginning of an array Since 7.3.0 this function can be called with only one parameter.
+array_values	function array_values(array $array): array	Return all the values of an array
+array_walk	function array_walk(object|array &$array, callable $callback, mixed $arg): true	Apply a user function to every member of an array
+array_walk_recursive	function array_walk_recursive(object|array &$array, callable $callback, mixed $arg): true	Apply a user function recursively to every member of an array
+arsort	function arsort(array &$array, int $flags = SORT_REGULAR): true	Sort an array in reverse order and maintain index association
+asin	function asin(float $num): float	Arc sine
+asinh	function asinh(float $num): float	Inverse hyperbolic sine
+asort	function asort(array &$array, int $flags = SORT_REGULAR): true	Sort an array and maintain index association
+assert	function assert(mixed $assertion, Throwable|string|null $description = null): bool	Checks if assertion is FALSE
+atan	function atan(float $num): float	Arc tangent
+atan2	function atan2(float $y, float $x): float	Arc tangent of two variables
+atanh	function atanh(float $num): float	Inverse hyperbolic tangent
+base64_decode	function base64_decode(string $string, bool $strict = false): string|false	Decodes data encoded with MIME base64
+base64_encode	function base64_encode(string $string): string	Encodes data with MIME base64
+base_convert	function base_convert(string $num, int $from_base, int $to_base): string	Convert a number between arbitrary bases
+basename	function basename(string $path, string $suffix = ''): string	Returns trailing name component of path
+bin2hex	function bin2hex(string $string): string	Convert binary data into hexadecimal representation
+bindec	function bindec(string $binary_string): int|float	Binary to decimal
+boolval	function boolval(mixed $value): bool	Get the boolean value of a variable
+call_user_func	function call_user_func(callable $callback, mixed ...$args): mixed	Call the callback given by the first parameter
+call_user_func_array	function call_user_func_array(callable $callback, array $args): mixed	Call a callback with an array of parameters
+ceil	function ceil(int|float $num): float	Round fractions up
+chdir	function chdir(string $directory): bool	Change directory
+checkdate	function checkdate(int $month, int $day, int $year): bool	Validate a Gregorian date
+checkdnsrr	function checkdnsrr(string $hostname, string $type = 'MX'): bool	Check DNS records corresponding to a given Internet host name or IP address
+chgrp	function chgrp(string $filename, string|int $group): bool	Changes file group
+chmod	function chmod(string $filename, int $permissions): bool	Changes file mode
+chop	function chop(string $string, string $characters = '   ' . "\0" . ''): string	Alias: {@see rtrim}
+chown	function chown(string $filename, string|int $user): bool	Changes file owner
+chr	function chr(int $codepoint): string	Generate a single-byte string from a number
+chunk_split	function chunk_split(string $string, int $length = 76, string $separator = ' '): string	Split a string into smaller chunks
+class_alias	function class_alias(string $class, string $alias, bool $autoload = true): bool	Creates an alias for a class
+class_exists	function class_exists(string $class, bool $autoload = true): bool	Checks if the class has been defined
+class_implements	function class_implements($object_or_class, bool $autoload = true): array|false	Return the interfaces which are implemented by the given class
+class_parents	function class_parents($object_or_class, bool $autoload = true): array|false	Return the parent classes of the given class
+class_uses	function class_uses($object_or_class, bool $autoload = true): array|false	Return the traits used by the given class
+clearstatcache	function clearstatcache(bool $clear_realpath_cache = false, string $filename = ''): void	Clears file status cache
+cli_get_process_title	function cli_get_process_title(): ?string	Returns the current process title, as set by cli_set_process_title().
+cli_set_process_title	function cli_set_process_title(string $title): bool	Sets the process title
+closedir	function closedir($dir_handle = null): void	Close directory handle
+closelog	function closelog(): true	Close connection to system logger
+compact	function compact($var_name, ...$var_names): array	Create array containing variables and their values
+connection_aborted	function connection_aborted(): int	Check whether client disconnected
+connection_status	function connection_status(): int	Returns connection status bitfield
+constant	function constant(string $name): mixed	Returns the value of a constant
+convert_uudecode	function convert_uudecode(string $string): string|false	Decode a uuencoded string
+convert_uuencode	function convert_uuencode(string $string): string	Uuencode a string
+copy	function copy(string $from, string $to, $context = null): bool	Copies file
+cos	function cos(float $num): float	Cosine
+cosh	function cosh(float $num): float	Hyperbolic cosine
+count	function count(Countable|array $value, int $mode = COUNT_NORMAL): int	Count elements of an object
+count_chars	function count_chars(string $string, int $mode = 0): array|string	Return information about characters used in a string
+crc32	function crc32(string $string): int	Calculates the crc32 polynomial of a string
+crypt	function crypt(string $string, string $salt): string	One-way string encryption (hashing)
+ctype_alnum	function ctype_alnum(mixed $text): bool	Check for alphanumeric character(s)
+ctype_alpha	function ctype_alpha(mixed $text): bool	Check for alphabetic character(s)
+ctype_cntrl	function ctype_cntrl(mixed $text): bool	Check for control character(s)
+ctype_digit	function ctype_digit(mixed $text): bool	Check for numeric character(s)
+ctype_graph	function ctype_graph(mixed $text): bool	Check for any printable character(s) except space
+ctype_lower	function ctype_lower(mixed $text): bool	Check for lowercase character(s)
+ctype_print	function ctype_print(mixed $text): bool	Check for printable character(s)
+ctype_punct	function ctype_punct(mixed $text): bool	Check for any printable character which is not whitespace or an alphanumeric character
+ctype_space	function ctype_space(mixed $text): bool	Check for whitespace character(s)
+ctype_upper	function ctype_upper(mixed $text): bool	Check for uppercase character(s)
+ctype_xdigit	function ctype_xdigit(mixed $text): bool	Check for character(s) representing a hexadecimal digit
+current	function current(object|array $array): mixed	Return the current element
+date	function date(string $format, ?int $timestamp = null): string	Format a local time/date
+date_add	function date_add(DateTime $object, DateInterval $interval): DateTime	Alias: {@see DateTime::add}
+date_create	function date_create(string $datetime = 'now', ?DateTimeZone $timezone = null): DateTime|false	Returns new DateTime object
+date_create_from_format	function date_create_from_format(string $format, string $datetime, ?DateTimeZone $timezone = null): DateTime|false	Alias: {@see DateTime::createFromFormat}
+date_create_immutable	function date_create_immutable(string $datetime = 'now', ?DateTimeZone $timezone = null): DateTimeImmutable|false	Alias: {@see DateTimeImmutable::__construct} Returns new DateTimeImmutable object
+date_create_immutable_from_format	function date_create_immutable_from_format(string $format, string $datetime, ?DateTimeZone $timezone = null): DateTimeImmutable|false	Returns new DateTimeImmutable object formatted according to the specified format
+date_date_set	function date_date_set(DateTime $object, int $year, int $month, int $day): DateTime	Alias: {@see DateTime::setDate}
+date_default_timezone_get	function date_default_timezone_get(): string	Gets the default timezone used by all date/time functions in a script
+date_default_timezone_set	function date_default_timezone_set(string $timezoneId): bool	Sets the default timezone used by all date/time functions in a script
+date_diff	function date_diff(DateTimeInterface $baseObject, DateTimeInterface $targetObject, bool $absolute = false): DateInterval	Returns the difference between two datetime objects Alias: {@see DateTime::diff}
+date_format	function date_format(DateTimeInterface $object, string $format): string	Alias: {@see DateTime::format}
+date_get_last_errors	function date_get_last_errors(): array|false	Returns the warnings and errors Alias: {@see DateTime::getLastErrors}
+date_interval_create_from_date_string	function date_interval_create_from_date_string(string $datetime): DateInterval|false	Alias: {@see DateInterval::createFromDateString}
+date_interval_format	function date_interval_format(DateInterval $object, string $format): string	Alias: {@see DateInterval::format}
+date_isodate_set	function date_isodate_set(DateTime $object, int $year, int $week, int $dayOfWeek = 1): DateTime	Alias: {@see DateTime::setISODate}
+date_modify	function date_modify(DateTime $object, string $modifier): DateTime|false	Alter the timestamp of a DateTime object by incrementing or decrementing in a format accepted by strtotime().
+date_offset_get	function date_offset_get(DateTimeInterface $object): int	Alias: {@see DateTime::getOffset}
+date_parse	function date_parse(string $datetime): array	Returns associative array with detailed info about given date
+date_parse_from_format	function date_parse_from_format(string $format, string $datetime): array	Get info about given date formatted according to the specified format
+date_sub	function date_sub(DateTime $object, DateInterval $interval): DateTime	Subtracts an amount of days, months, years, hours, minutes and seconds from a datetime object Alias: {@see DateTime::sub}
+date_sun_info	function date_sun_info(int $timestamp, float $latitude, float $longitude): array	Returns an array with information about sunset/sunrise and twilight begin/end
+date_time_set	function date_time_set(DateTime $object, int $hour, int $minute, int $second = 0, int $microsecond = 0): DateTime	Alias: {@see DateTime::setTime}
+date_timestamp_get	function date_timestamp_get(DateTimeInterface $object): int	Gets the unix timestamp Alias: {@see DateTime::getTimestamp}
+date_timestamp_set	function date_timestamp_set(DateTime $object, int $timestamp): DateTime	Sets the date and time based on an unix timestamp Alias: {@see DateTime::setTimestamp}
+date_timezone_get	function date_timezone_get(DateTimeInterface $object): DateTimeZone|false	Alias: {@see DateTime::getTimezone}
+date_timezone_set	function date_timezone_set(DateTime $object, DateTimeZone $timezone): DateTime	Sets the time zone for the datetime object Alias: {@see DateTime::setTimezone}
+debug_backtrace	function debug_backtrace(int $options = DEBUG_BACKTRACE_PROVIDE_OBJECT, int $limit = 0): array	Generates a backtrace
+debug_print_backtrace	function debug_print_backtrace(int $options = 0, int $limit = 0): void	Prints a backtrace
+debug_zval_dump	function debug_zval_dump(mixed $value, mixed ...$values): void	Dumps a string representation of an internal zend value to output
+decbin	function decbin(int $num): string	Decimal to binary
+dechex	function dechex(int $num): string	Decimal to hexadecimal
+decoct	function decoct(int $num): string	Decimal to octal
+define	function define(string $constant_name, mixed $value, bool $case_insensitive = false): bool	Defines a named constant
+defined	function defined(string $constant_name): bool	Checks whether a given named constant exists
+deg2rad	function deg2rad(float $num): float	Converts the number in degrees to the radian equivalent
+die	function die(string|int $status = 0): never	@since 8.4
+dir	function dir(string $directory, $context = null): Directory|false	Return an instance of the Directory class
+dirname	function dirname(string $path, int $levels = 1): string	Returns a parent directory's path
+disk_free_space	function disk_free_space(string $directory): float|false	Returns available space in directory
+disk_total_space	function disk_total_space(string $directory): float|false	Returns the total size of a filesystem or disk partition
+diskfreespace	function diskfreespace(string $directory): float|false	Alias of {@see disk_free_space}
+dl	function dl(string $extension_filename): bool	Loads a php extension at runtime
+dns_check_record	function dns_check_record(string $hostname, string $type = 'MX'): bool	Alias: {@see checkdnsrr}
+dns_get_mx	function dns_get_mx(string $hostname, &$hosts, &$weights = null): bool	Alias: {@see getmxrr}
+dns_get_record	function dns_get_record(string $hostname, int $type = DNS_ANY, &$authoritative_name_servers = null, &$additional_records = null, bool $raw = false): array|false	Fetch DNS Resource Records associated with a hostname
+doubleval	function doubleval(mixed $value): float	Alias: {@see floatval} Get float value of a variable
+end	function end(object|array &$array): mixed	Set the internal pointer of an array to its last element
+enum_exists	function enum_exists(string $enum, bool $autoload = true): bool	Checks if the enum has been defined
+error_clear_last	function error_clear_last(): void	Clear the most recent error
+error_get_last	function error_get_last(): ?array	Get the last occurred error
+error_log	function error_log(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool	Send an error message to the defined error handling routines
+error_reporting	function error_reporting(?int $error_level = null): int	Sets which PHP errors are reported
+escapeshellarg	function escapeshellarg(string $arg): string	Escape a string to be used as a shell argument
+escapeshellcmd	function escapeshellcmd(string $command): string	Escape shell metacharacters
+exec	function exec(string $command, &$output = null, &$result_code = null): string|false	Execute an external program
+exit	function exit(string|int $status = 0): never	Terminate the current script with a status code or message Terminates execution of the script.
+exp	function exp(float $num): float	Calculates the exponent of e
+explode	function explode(string $separator, string $string, int $limit = PHP_INT_MAX): array	Split a string by a string
+expm1	function expm1(float $num): float	Returns exp(number) - 1, computed in a way that is accurate even when the value of number is close to zero
+extension_loaded	function extension_loaded(string $extension): bool	Find out whether an extension is loaded
+extract	function extract(array &$array, int $flags = EXTR_OVERWRITE, string $prefix = ''): int	Import variables into the current symbol table from an array
+fclose	function fclose($stream): bool	Closes an open file pointer
+fdatasync	function fdatasync($stream): bool	Sync file data only to storage.
+fdiv	function fdiv(float $num1, float $num2): float	Performs a floating-point division under IEEE 754 semantics.
+feof	function feof($stream): bool	Tests for end-of-file on a file pointer
+fflush	function fflush($stream): bool	Flushes the output to a file
+fgetc	function fgetc($stream): string|false	Gets character from file pointer
+fgetcsv	function fgetcsv($stream, ?int $length = null, string $separator = ',', string $enclosure = '"', string $escape = '\\'): array|false	Gets line from file pointer and parse for CSV fields
+fgets	function fgets($stream, ?int $length = null): string|false	Gets line from file pointer
+file	function file(string $filename, int $flags = 0, $context = null): array|false	Reads entire file into an array
+file_exists	function file_exists(string $filename): bool	Checks whether a file or directory exists
+file_get_contents	function file_get_contents(string $filename, bool $use_include_path = false, $context = null, int $offset = 0, ?int $length = null): string|false	Reads entire file into a string
+file_put_contents	function file_put_contents(string $filename, mixed $data, int $flags = 0, $context = null): int|false	Write a string to a file
+fileatime	function fileatime(string $filename): int|false	Gets last access time of file
+filectime	function filectime(string $filename): int|false	Gets inode change time of file
+filegroup	function filegroup(string $filename): int|false	Gets file group
+fileinode	function fileinode(string $filename): int|false	Gets file inode
+filemtime	function filemtime(string $filename): int|false	Gets file modification time
+fileowner	function fileowner(string $filename): int|false	Gets file owner
+fileperms	function fileperms(string $filename): int|false	Gets file permissions
+filesize	function filesize(string $filename): int|false	Gets file size
+filetype	function filetype(string $filename): string|false	Gets file type
+filter_has_var	function filter_has_var(int $input_type, string $var_name): bool	Checks if variable of specified type exists
+filter_id	function filter_id(string $name): int|false	Returns the filter ID belonging to a named filter
+filter_input	function filter_input(int $type, string $var_name, int $filter = FILTER_DEFAULT, array|int $options = 0): mixed	Gets a specific external variable by name and optionally filters it
+filter_input_array	function filter_input_array(int $type, array|int $options = FILTER_DEFAULT, bool $add_empty = true): array|false|null	Gets external variables and optionally filters them
+filter_list	function filter_list(): array	Returns a list of all supported filters
+filter_var	function filter_var(mixed $value, int $filter = FILTER_DEFAULT, array|int $options = 0): mixed	Filters a variable with a specified filter
+filter_var_array	function filter_var_array(array $array, array|int $options = FILTER_DEFAULT, bool $add_empty = true): array|false|null	Gets multiple variables and optionally filters them
+floatval	function floatval(mixed $value): float	Get float value of a variable
+flock	function flock($stream, int $operation, &$would_block = null): bool	Portable advisory file locking
+floor	function floor(int|float $num): float	Round fractions down
+flush	function flush(): void	Flush system output buffer
+fmod	function fmod(float $num1, float $num2): float	Returns the floating point remainder (modulo) of the division of the arguments
+fnmatch	function fnmatch(string $pattern, string $filename, int $flags = 0): bool	Match filename against a pattern
+fopen	function fopen(string $filename, string $mode, bool $use_include_path = false, $context = null)	Opens file or URL
+forward_static_call	function forward_static_call(callable $callback, mixed ...$args): mixed	Call a static method
+forward_static_call_array	function forward_static_call_array(callable $callback, array $args): mixed	Call a static method and pass the arguments as array
+fpassthru	function fpassthru($stream): int	Output all remaining data on a file pointer
+fpow	function fpow(float $num, float $exponent): float	Raise one number to the power of another, according to IEEE 754 Returns the floating point result of raising num to the power of exponent.
+fprintf	function fprintf($stream, string $format, mixed ...$values): int	Write a formatted string to a stream
+fputcsv	function fputcsv($stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = ' '): int|false	Format line as CSV and write to file pointer
+fputs	function fputs($stream, string $data, ?int $length = null): int|false	Alias: {@see fwrite}
+fread	function fread($stream, int $length): string|false	Binary-safe file read
+fscanf	function fscanf($stream, string $format, mixed &...$vars): array|int|false|null	Parses input from a file according to a format
+fseek	function fseek($stream, int $offset, int $whence = SEEK_SET): int	Seeks on a file pointer
+fsockopen	function fsockopen(string $hostname, int $port = -1, &$error_code = null, &$error_message = null, ?float $timeout = null)	Open Internet or Unix domain socket connection
+fstat	function fstat($stream): array|false	Gets information about a file using an open file pointer
+fsync	function fsync($stream): bool	Sync file to storage.
+ftell	function ftell($stream): int|false	Returns the current position of the file read/write pointer
+ftok	function ftok(string $filename, string $project_id): int	Convert a pathname and a project identifier to a System V IPC key
+ftruncate	function ftruncate($stream, int $size): bool	Truncates a file to a given length
+func_get_arg	function func_get_arg(int $position): mixed	Return an item from the argument list
+func_get_args	function func_get_args(): array	Returns an array comprising a function's argument list
+func_num_args	function func_num_args(): int	Returns the number of arguments passed to the function
+function_exists	function function_exists(string $function): bool	Return true if the given function has been defined
+fwrite	function fwrite($stream, string $data, ?int $length = null): int|false	Binary-safe file write
+gc_collect_cycles	function gc_collect_cycles(): int	Forces collection of any existing garbage cycles
+gc_disable	function gc_disable(): void	Deactivates the circular reference collector
+gc_enable	function gc_enable(): void	Activates the circular reference collector
+gc_enabled	function gc_enabled(): bool	Returns status of the circular reference collector
+gc_mem_caches	function gc_mem_caches(): int	Reclaims memory used by the Zend Engine memory manager
+gc_status	function gc_status(): array	Gets information about the garbage collector
+get_browser	function get_browser(?string $user_agent = null, bool $return_array = false): object|array|false	Tells what the user's browser is capable of
+get_called_class	function get_called_class(): string	the "Late Static Binding" class name
+get_cfg_var	function get_cfg_var(string $option): array|string|false	Gets the value of a PHP configuration option
+get_class	function get_class(object $object): string	Returns the name of the class of an object
+get_class_methods	function get_class_methods(object|string $object_or_class): array	Gets the class methods' names
+get_class_vars	function get_class_vars(string $class): array	Get the default properties of the class
+get_current_user	function get_current_user(): string	Gets the name of the owner of the current PHP script
+get_debug_type	function get_debug_type(mixed $value): string	Get the type or object name of a variable
+get_declared_classes	function get_declared_classes(): array	Returns an array with the name of the defined classes
+get_declared_interfaces	function get_declared_interfaces(): array	Returns an array of all declared interfaces
+get_declared_traits	function get_declared_traits(): array	Returns an array of all declared traits
+get_defined_constants	function get_defined_constants(bool $categorize = false): array	Returns an associative array with the names of all the constants and their values
+get_defined_functions	function get_defined_functions(bool $exclude_disabled = true): array	Returns an array of all defined functions
+get_defined_vars	function get_defined_vars(): array	Returns an array of all defined variables
+get_extension_funcs	function get_extension_funcs(string $extension): array|false	Returns an array with the names of the functions of a module
+get_headers	function get_headers(string $url, bool $associative = false, $context = null): array|false	Fetches all the headers sent by the server in response to an HTTP request
+get_html_translation_table	function get_html_translation_table(int $table = HTML_SPECIALCHARS, int $flags = 11, string $encoding = 'UTF-8'): array	Returns the translation table used by htmlspecialchars and htmlentities
+get_include_path	function get_include_path(): string|false	Gets the current include_path configuration option
+get_included_files	function get_included_files(): array	Returns an array with the names of included or required files
+get_loaded_extensions	function get_loaded_extensions(bool $zend_extensions = false): array	Returns an array with the names of all modules compiled and loaded
+get_mangled_object_vars	function get_mangled_object_vars(object $object): array	It returns the same result as (array) $object, with the exception that it ignores overloaded array casts, such as used by ArrayObject.
+get_meta_tags	function get_meta_tags(string $filename, bool $use_include_path = false): array|false	Extracts all meta tag content attributes from a file and returns an array
+get_object_vars	function get_object_vars(object $object): array	Gets the properties of the given object
+get_parent_class	function get_parent_class(object|string $object_or_class): string|false	Retrieves the parent class name for object or class
+get_required_files	function get_required_files(): array	Alias of get_included_files
+get_resource_id	function get_resource_id($resource): int	A more obvious and type-safe form of "(int) $resource"
+get_resource_type	function get_resource_type($resource): string	Returns the resource type
+get_resources	function get_resources(?string $type = null): array	Returns active resources
+getcwd	function getcwd(): string|false	Gets the current working directory
+getdate	function getdate(?int $timestamp = null): array	Get date/time information
+getenv	function getenv(?string $name = null, bool $local_only = false): array|string|false	Gets the value of an environment variable
+gethostbyaddr	function gethostbyaddr(string $ip): string|false	Get the Internet host name corresponding to a given IP address
+gethostbyname	function gethostbyname(string $hostname): string	Get the IPv4 address corresponding to a given Internet host name
+gethostbynamel	function gethostbynamel(string $hostname): array|false	Get a list of IPv4 addresses corresponding to a given Internet host name
+gethostname	function gethostname(): string|false	Gets the host name
+getimagesize	function getimagesize(string $filename, &$image_info = null): array|false	Get the size of an image
+getimagesizefromstring	function getimagesizefromstring(string $string, &$image_info = null): array|false	Get the size of an image from a string.
+getlastmod	function getlastmod(): int|false	Gets time of last page modification
+getmxrr	function getmxrr(string $hostname, &$hosts, &$weights = null): bool	Get MX records corresponding to a given Internet host name
+getmygid	function getmygid(): int|false	Get PHP script owner's GID
+getmyinode	function getmyinode(): int|false	Gets the inode of the current script
+getmypid	function getmypid(): int|false	Gets PHP's process ID
+getmyuid	function getmyuid(): int|false	Gets PHP script owner's UID
+getopt	function getopt(string $short_options, array $long_options = array ( ), &$rest_index = null): array|false	Gets options from the command line argument list
+getprotobyname	function getprotobyname(string $protocol): int|false	Get protocol number associated with protocol name
+getprotobynumber	function getprotobynumber(int $protocol): string|false	Get protocol name associated with protocol number
+getrandmax	function getrandmax(): int	Show largest possible random value
+getrusage	function getrusage(int $mode = 0): array|false	Gets the current resource usages
+getservbyname	function getservbyname(string $service, string $protocol): int|false	Get port number associated with an Internet service and protocol
+getservbyport	function getservbyport(int $port, string $protocol): string|false	Get Internet service which corresponds to port and protocol
+gettimeofday	function gettimeofday(bool $as_float = false): array|float	Get current time
+gettype	function gettype(mixed $value): string	Get the type of a variable
+glob	function glob(string $pattern, int $flags = 0): array|false	Find pathnames matching a pattern
+gmdate	function gmdate(string $format, ?int $timestamp = null): string	Format a GMT/UTC date/time
+gmmktime	function gmmktime(int $hour, ?int $minute = null, ?int $second = null, ?int $month = null, ?int $day = null, ?int $year = null): int|false	Get Unix timestamp for a GMT date
+hash	function hash(string $algo, string $data, bool $binary = false, array $options = array ( )): string	Generate a hash value (message digest)
+hash_algos	function hash_algos(): array	Return a list of registered hashing algorithms
+hash_copy	function hash_copy(HashContext $context): HashContext	Copy hashing context
+hash_equals	function hash_equals(string $known_string, string $user_string): bool	Timing attack safe string comparison
+hash_file	function hash_file(string $algo, string $filename, bool $binary = false, array $options = array ( )): string|false	Generate a hash value using the contents of a given file
+hash_final	function hash_final(HashContext $context, bool $binary = false): string	Finalize an incremental hash and return resulting digest
+hash_hkdf	function hash_hkdf(string $algo, string $key, int $length = 0, string $info = '', string $salt = ''): string	Generate a hkdf key derivation of a supplied key input
+hash_hmac	function hash_hmac(string $algo, string $data, string $key, bool $binary = false): string	Generate a keyed hash value using the HMAC method
+hash_hmac_algos	function hash_hmac_algos(): array	Return a list of registered hashing algorithms suitable for hash_hmac
+hash_hmac_file	function hash_hmac_file(string $algo, string $filename, string $key, bool $binary = false): string|false	Generate a keyed hash value using the HMAC method and the contents of a given file
+hash_init	function hash_init(string $algo, int $flags = 0, string $key = '', array $options = array ( )): HashContext	Initialize an incremental hashing context
+hash_pbkdf2	function hash_pbkdf2(string $algo, string $password, string $salt, int $iterations, int $length = 0, bool $binary = false, array $options = array ( )): string	Generate a PBKDF2 key derivation of a supplied password
+hash_update	function hash_update(HashContext $context, string $data): true	Pump data into an active hashing context
+hash_update_file	function hash_update_file(HashContext $context, string $filename, $stream_context = null): bool	Pump data into an active hashing context from a file
+hash_update_stream	function hash_update_stream(HashContext $context, $stream, int $length = -1): int	Pump data into an active hashing context from an open stream
+header	function header(string $header, bool $replace = true, int $response_code = 0): void	Send a raw HTTP header
+header_register_callback	function header_register_callback(callable $callback): bool	Registers a function that will be called when PHP starts sending output.
+header_remove	function header_remove(?string $name = null): void	Remove previously set headers
+headers_list	function headers_list(): array	Returns a list of response headers sent (or ready to send)
+headers_sent	function headers_sent(&$filename = null, &$line = null): bool	Checks if or where headers have been sent
+hebrev	function hebrev(string $string, int $max_chars_per_line = 0): string	Convert logical Hebrew text to visual text
+hex2bin	function hex2bin(string $string): string|false	Convert hexadecimal string to its binary representation.
+hexdec	function hexdec(string $hex_string): int|float	Hexadecimal to decimal
+highlight_file	function highlight_file(string $filename, bool $return = false): string|bool	Syntax highlighting of a file
+highlight_string	function highlight_string(string $string, bool $return = false): string|true	Syntax highlighting of a string
+hrtime	function hrtime(bool $as_number = false): array|int|float|false	Get the system's high resolution time
+html_entity_decode	function html_entity_decode(string $string, int $flags = 11, ?string $encoding = null): string	Convert HTML entities to their corresponding characters
+htmlentities	function htmlentities(string $string, int $flags = 11, ?string $encoding = null, bool $double_encode = true): string	Convert all applicable characters to HTML entities
+htmlspecialchars	function htmlspecialchars(string $string, int $flags = 11, ?string $encoding = null, bool $double_encode = true): string	Convert special characters to HTML entities
+htmlspecialchars_decode	function htmlspecialchars_decode(string $string, int $flags = 11): string	Convert special HTML entities back to characters
+http_build_query	function http_build_query(object|array $data, string $numeric_prefix = '', ?string $arg_separator = null, int $encoding_type = PHP_QUERY_RFC1738): string	Generate URL-encoded query string
+http_clear_last_response_headers	function http_clear_last_response_headers(): void	Clears the stored HTTP response headers Clears the HTTP response headers that were received using the HTTP wrapper.
+http_get_last_response_headers	function http_get_last_response_headers(): ?array	Retrieve last HTTP response headers Returns an array containing the last HTTP response headers received via the HTTP wrapper.
+http_response_code	function http_response_code(int $response_code = 0): int|bool	Get or Set the HTTP response code
+hypot	function hypot(float $x, float $y): float	Calculate the length of the hypotenuse of a right-angle triangle
+idate	function idate(string $format, ?int $timestamp = null): int|false	Format a local time/date as integer
+ignore_user_abort	function ignore_user_abort(?bool $enable = null): int	Set whether a client disconnect should abort script execution
+image_type_to_extension	function image_type_to_extension(int $image_type, bool $include_dot = true): string|false	Get file extension for image type
+image_type_to_mime_type	function image_type_to_mime_type(int $image_type): string	Get Mime-Type for image-type returned by getimagesize, exif_read_data, exif_thumbnail, exif_imagetype
+implode	function implode(array|string $separator, ?array $array = null): string	Join array elements with a string
+in_array	function in_array(mixed $needle, array $haystack, bool $strict = false): bool	Checks if a value exists in an array
+inet_ntop	function inet_ntop(string $ip): string|false	Converts a packed internet address to a human readable representation
+inet_pton	function inet_pton(string $ip): string|false	Converts a human readable IP address to its packed in_addr representation
+ini_alter	function ini_alter(string $option, string|int|float|bool|null $value): string|false	Alias: {@see ini_set}
+ini_get	function ini_get(string $option): string|false	Gets the value of a configuration option
+ini_get_all	function ini_get_all(?string $extension = null, bool $details = true): array|false	Gets all configuration options
+ini_parse_quantity	function ini_parse_quantity(string $shorthand): int	Get interpreted size from ini shorthand syntax Returns the interpreted size in bytes on success from an ini shorthand.
+ini_restore	function ini_restore(string $option): void	Restores the value of a configuration option
+ini_set	function ini_set(string $option, string|int|float|bool|null $value): string|false	Sets the value of a configuration option
+intdiv	function intdiv(int $num1, int $num2): int	Integer division
+interface_exists	function interface_exists(string $interface, bool $autoload = true): bool	Checks if the interface has been defined
+intval	function intval(mixed $value, int $base = 10): int	Get the integer value of a variable
+ip2long	function ip2long(string $ip): int|false	Converts a string containing an (IPv4) Internet Protocol dotted address into a long integer
+iptcembed	function iptcembed(string $iptc_data, string $filename, int $spool = 0): string|bool	Embeds binary IPTC data into a JPEG image.
+iptcparse	function iptcparse(string $iptc_block): array|false	Parse a binary IPTC block into single tags.
+is_a	function is_a(mixed $object_or_class, string $class, bool $allow_string = false): bool	Checks if the object is of this class or has this class as one of its parents
+is_array	function is_array(mixed $value): bool	Finds whether a variable is an array
+is_bool	function is_bool(mixed $value): bool	Finds out whether a variable is a boolean
+is_callable	function is_callable(mixed $value, bool $syntax_only = false, &$callable_name = null): bool	Verify that the contents of a variable can be called as a function
+is_countable	function is_countable(mixed $value): bool	Verify that the contents of a variable is a countable value
+is_dir	function is_dir(string $filename): bool	Tells whether the filename is a directory
+is_double	function is_double(mixed $value): bool	Alias: {@see is_float}
+is_executable	function is_executable(string $filename): bool	Tells whether the filename is executable
+is_file	function is_file(string $filename): bool	Tells whether the filename is a regular file
+is_finite	function is_finite(float $num): bool	Finds whether a value is a legal finite number
+is_float	function is_float(mixed $value): bool	Finds whether the type of a variable is float
+is_infinite	function is_infinite(float $num): bool	Finds whether a value is infinite
+is_int	function is_int(mixed $value): bool	Find whether the type of a variable is integer
+is_integer	function is_integer(mixed $value): bool	Alias: {@see is_int}
+is_iterable	function is_iterable(mixed $value): bool	Verify that the contents of a variable is accepted by the iterable pseudo-type, i.e.
+is_link	function is_link(string $filename): bool	Tells whether the filename is a symbolic link
+is_long	function is_long(mixed $value): bool	Alias: {@see is_int}
+is_nan	function is_nan(float $num): bool	Finds whether a value is not a number
+is_null	function is_null(mixed $value): bool	Finds whether a variable is null.
+is_numeric	function is_numeric(mixed $value): bool	Finds whether a variable is a number or a numeric string
+is_object	function is_object(mixed $value): bool	Finds whether a variable is an object
+is_readable	function is_readable(string $filename): bool	Tells whether a file or a directory exists and is readable
+is_resource	function is_resource(mixed $value): bool	Finds whether a variable is a resource
+is_scalar	function is_scalar(mixed $value): bool	Finds whether a variable is a scalar
+is_string	function is_string(mixed $value): bool	Find whether the type of a variable is string
+is_subclass_of	function is_subclass_of(mixed $object_or_class, string $class, bool $allow_string = true): bool	checks if the object has this class as one of its parents or implements it
+is_uploaded_file	function is_uploaded_file(string $filename): bool	Tells whether the file was uploaded via HTTP POST
+is_writable	function is_writable(string $filename): bool	Tells whether the filename is writable
+is_writeable	function is_writeable(string $filename): bool	Alias: {@see is_writable}
+iterator_apply	function iterator_apply(Traversable $iterator, callable $callback, ?array $args = null): int	Call a function for every element in an iterator
+iterator_count	function iterator_count(Traversable|array $iterator): int	Count the elements in an iterator
+iterator_to_array	function iterator_to_array(Traversable|array $iterator, bool $preserve_keys = true): array	Copy the iterator into an array
+join	function join(array|string $separator, ?array $array = null): string	Alias: {@see implode}
+json_decode	function json_decode(string $json, ?bool $associative = null, int $depth = 512, int $flags = 0): mixed	Takes a JSON encoded string and converts it into a PHP value.
+json_encode	function json_encode(mixed $value, int $flags = 0, int $depth = 512): string|false	Returns the JSON representation of a value
+json_last_error	function json_last_error(): int	Returns the last error occurred
+json_last_error_msg	function json_last_error_msg(): string	Returns the error string of the last json_encode() or json_decode() call, which did not specify JSON_THROW_ON_ERROR.
+json_validate	function json_validate(string $json, int $depth = 512, int $flags = 0): bool	Checks if a string contains valid JSON Returns whether the given string is syntactically valid JSON.
+key	function key(object|array $array): string|int|null	Return the key of the current element
+key_exists	function key_exists($key, array $array): bool	Checks if the given key or index exists in the array.
+krsort	function krsort(array &$array, int $flags = SORT_REGULAR): true	Sort an array by key in reverse order
+ksort	function ksort(array &$array, int $flags = SORT_REGULAR): true	Sort an array by key in ascending order
+lcfirst	function lcfirst(string $string): string	Make a string's first character lowercase
+lchgrp	function lchgrp(string $filename, string|int $group): bool	Changes group ownership of symlink
+lchown	function lchown(string $filename, string|int $user): bool	Changes user ownership of symlink
+levenshtein	function levenshtein(string $string1, string $string2, int $insertion_cost = 1, int $replacement_cost = 1, int $deletion_cost = 1): int	Calculate Levenshtein distance between two strings
+link	function link(string $target, string $link): bool	Create a hard link
+linkinfo	function linkinfo(string $path): int|false	Gets information about a link
+localeconv	function localeconv(): array	Get numeric formatting information
+localtime	function localtime(?int $timestamp = null, bool $associative = false): array	Get the local time
+log	function log(float $num, float $base = M_E): float	Natural logarithm
+log10	function log10(float $num): float	Base-10 logarithm
+log1p	function log1p(float $num): float	Returns log(1 + number), computed in a way that is accurate even when the value of number is close to zero
+long2ip	function long2ip(int $ip): string	Converts an long integer address into a string in (IPv4) internet standard dotted format
+lstat	function lstat(string $filename): array|false	Gives information about a file or symbolic link
+ltrim	function ltrim(string $string, string $characters = '   ' . "\0" . ''): string	Strip whitespace (or other characters) from the beginning of a string
+mail	function mail(string $to, string $subject, string $message, array|string $additional_headers = array ( ), string $additional_params = ''): bool	Send mail
+max	function max(mixed $value, mixed ...$values): mixed	Find highest value
+mb_check_encoding	function mb_check_encoding(array|string|null $value = null, ?string $encoding = null): bool	Check if the string is valid for the specified encoding
+mb_chr	function mb_chr(int $codepoint, ?string $encoding = null): string|false	Get a specific character.
+mb_convert_case	function mb_convert_case(string $string, int $mode, ?string $encoding = null): string	Perform case folding on a string
+mb_convert_encoding	function mb_convert_encoding(array|string $string, string $to_encoding, array|string|null $from_encoding = null): array|string|false	Convert character encoding
+mb_convert_kana	function mb_convert_kana(string $string, string $mode = 'KV', ?string $encoding = null): string	Convert "kana" one from another ("zen-kaku", "han-kaku" and more)
+mb_convert_variables	function mb_convert_variables(string $to_encoding, array|string $from_encoding, mixed &$var, mixed &...$vars): string|false	Convert character code in variable(s)
+mb_decode_mimeheader	function mb_decode_mimeheader(string $string): string	Decode string in MIME header field
+mb_decode_numericentity	function mb_decode_numericentity(string $string, array $map, ?string $encoding = null): string	Decode HTML numeric string reference to character
+mb_detect_encoding	function mb_detect_encoding(string $string, array|string|null $encodings = null, bool $strict = false): string|false	Detect character encoding
+mb_detect_order	function mb_detect_order(array|string|null $encoding = null): array|bool	Set/Get character encoding detection order
+mb_encode_mimeheader	function mb_encode_mimeheader(string $string, ?string $charset = null, ?string $transfer_encoding = null, string $newline = ' ', int $indent = 0): string	Encode string for MIME header
+mb_encode_numericentity	function mb_encode_numericentity(string $string, array $map, ?string $encoding = null, bool $hex = false): string	Encode character to HTML numeric string reference
+mb_encoding_aliases	function mb_encoding_aliases(string $encoding): array	Get aliases of a known encoding type
+mb_ereg	function mb_ereg(string $pattern, string $string, &$matches = null): bool	Regular expression match with multibyte support
+mb_ereg_match	function mb_ereg_match(string $pattern, string $string, ?string $options = null): bool	Regular expression match for multibyte string
+mb_ereg_replace	function mb_ereg_replace(string $pattern, string $replacement, string $string, ?string $options = null): string|false|null	Replace regular expression with multibyte support
+mb_ereg_replace_callback	function mb_ereg_replace_callback(string $pattern, callable $callback, string $string, ?string $options = null): string|false|null	Perform a regular expresssion seach and replace with multibyte support using a callback
+mb_ereg_search	function mb_ereg_search(?string $pattern = null, ?string $options = null): bool	Multibyte regular expression match for predefined multibyte string
+mb_ereg_search_getpos	function mb_ereg_search_getpos(): int	Returns start point for next regular expression match
+mb_ereg_search_getregs	function mb_ereg_search_getregs(): array|false	Retrieve the result from the last multibyte regular expression match
+mb_ereg_search_init	function mb_ereg_search_init(string $string, ?string $pattern = null, ?string $options = null): bool	Setup string and regular expression for a multibyte regular expression match
+mb_ereg_search_pos	function mb_ereg_search_pos(?string $pattern = null, ?string $options = null): array|false	Returns position and length of a matched part of the multibyte regular expression for a predefined multibyte string
+mb_ereg_search_regs	function mb_ereg_search_regs(?string $pattern = null, ?string $options = null): array|false	Returns the matched part of a multibyte regular expression
+mb_ereg_search_setpos	function mb_ereg_search_setpos(int $offset): bool	Set start point of next regular expression match
+mb_eregi	function mb_eregi(string $pattern, string $string, &$matches = null): bool	Regular expression match ignoring case with multibyte support
+mb_eregi_replace	function mb_eregi_replace(string $pattern, string $replacement, string $string, ?string $options = null): string|false|null	Replace regular expression with multibyte support ignoring case
+mb_get_info	function mb_get_info(string $type = 'all'): array|string|int|false|null	Get internal settings of mbstring
+mb_http_input	function mb_http_input(?string $type = null): array|string|false	Detect HTTP input character encoding
+mb_http_output	function mb_http_output(?string $encoding = null): string|bool	Set/Get HTTP output character encoding
+mb_internal_encoding	function mb_internal_encoding(?string $encoding = null): string|bool	Set/Get internal character encoding
+mb_language	function mb_language(?string $language = null): string|bool	Set/Get current language
+mb_lcfirst	function mb_lcfirst(string $string, ?string $encoding = null): string	Make a multibyte string's first character lowercase
+mb_list_encodings	function mb_list_encodings(): array	Returns an array of all supported encodings
+mb_ltrim	function mb_ltrim(string $string, ?string $characters = null, ?string $encoding = null): string	Strip whitespace (or other characters) from the beginning of a multibyte string
+mb_ord	function mb_ord(string $string, ?string $encoding = null): int|false	Get code point of character
+mb_output_handler	function mb_output_handler(string $string, int $status): string	Callback function converts character encoding in output buffer
+mb_parse_str	function mb_parse_str(string $string, &$result): bool	Parse GET/POST/COOKIE data and set global variable
+mb_preferred_mime_name	function mb_preferred_mime_name(string $encoding): string|false	Get MIME charset string
+mb_regex_encoding	function mb_regex_encoding(?string $encoding = null): string|bool	Returns current encoding for multibyte regex as string
+mb_regex_set_options	function mb_regex_set_options(?string $options = null): string	Set/Get the default options for mbregex functions
+mb_rtrim	function mb_rtrim(string $string, ?string $characters = null, ?string $encoding = null): string	Strip whitespace (or other characters) from the end of a multibyte string
+mb_scrub	function mb_scrub(string $string, ?string $encoding = null): string	Scrub broken multibyte strings.
+mb_send_mail	function mb_send_mail(string $to, string $subject, string $message, array|string $additional_headers = array ( ), ?string $additional_params = null): bool	Send encoded mail
+mb_split	function mb_split(string $pattern, string $string, int $limit = -1): array|false	Split multibyte string using regular expression
+mb_str_pad	function mb_str_pad(string $string, int $length, string $pad_string = ' ', int $pad_type = STR_PAD_RIGHT, ?string $encoding = null): string	Pad a multibyte string to a certain length with another multibyte string
+mb_str_split	function mb_str_split(string $string, int $length = 1, ?string $encoding = null): array	Function performs string splitting to an array of defined size chunks.
+mb_strcut	function mb_strcut(string $string, int $start, ?int $length = null, ?string $encoding = null): string	Get part of string
+mb_strimwidth	function mb_strimwidth(string $string, int $start, int $width, string $trim_marker = '', ?string $encoding = null): string	Get truncated string with specified width
+mb_stripos	function mb_stripos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false	Finds position of first occurrence of a string within another, case insensitive
+mb_stristr	function mb_stristr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false	Finds first occurrence of a string within another, case insensitive
+mb_strlen	function mb_strlen(string $string, ?string $encoding = null): int	Get string length
+mb_strpos	function mb_strpos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false	Find position of first occurrence of string in a string
+mb_strrchr	function mb_strrchr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false	Finds the last occurrence of a character in a string within another
+mb_strrichr	function mb_strrichr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false	Finds the last occurrence of a character in a string within another, case insensitive
+mb_strripos	function mb_strripos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false	Finds position of last occurrence of a string within another, case insensitive
+mb_strrpos	function mb_strrpos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false	Find position of last occurrence of a string in a string
+mb_strstr	function mb_strstr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false	Finds first occurrence of a string within another
+mb_strtolower	function mb_strtolower(string $string, ?string $encoding = null): string	Make a string lowercase
+mb_strtoupper	function mb_strtoupper(string $string, ?string $encoding = null): string	Make a string uppercase
+mb_strwidth	function mb_strwidth(string $string, ?string $encoding = null): int	Return width of string
+mb_substitute_character	function mb_substitute_character(string|int|null $substitute_character = null): string|int|bool	Set/Get substitution character
+mb_substr	function mb_substr(string $string, int $start, ?int $length = null, ?string $encoding = null): string	Get part of string
+mb_substr_count	function mb_substr_count(string $haystack, string $needle, ?string $encoding = null): int	Count the number of substring occurrences
+mb_trim	function mb_trim(string $string, ?string $characters = null, ?string $encoding = null): string	Strip whitespace (or other characters) from the beginning and end of a multibyte string
+mb_ucfirst	function mb_ucfirst(string $string, ?string $encoding = null): string	Make a multibyte string's first character uppercase
+md5	function md5(string $string, bool $binary = false): string	Calculate the md5 hash of a string
+md5_file	function md5_file(string $filename, bool $binary = false): string|false	Calculates the md5 hash of a given file
+memory_get_peak_usage	function memory_get_peak_usage(bool $real_usage = false): int	Returns the peak of memory allocated by PHP
+memory_get_usage	function memory_get_usage(bool $real_usage = false): int	Returns the amount of memory allocated to PHP
+memory_reset_peak_usage	function memory_reset_peak_usage(): void	Reset the peak memory usage Resets the peak memory usage returned by the memory_get_peak_usage function.
+metaphone	function metaphone(string $string, int $max_phonemes = 0): string	Calculate the metaphone key of a string
+method_exists	function method_exists($object_or_class, string $method): bool	Checks if the class method exists
+microtime	function microtime(bool $as_float = false): string|float	Return current Unix timestamp with microseconds
+min	function min(mixed $value, mixed ...$values): mixed	Find lowest value
+mkdir	function mkdir(string $directory, int $permissions = 511, bool $recursive = false, $context = null): bool	Attempts to create the directory specified by pathname.
+mktime	function mktime(int $hour, ?int $minute = null, ?int $second = null, ?int $month = null, ?int $day = null, ?int $year = null): int|false	Get Unix timestamp for a date
+move_uploaded_file	function move_uploaded_file(string $from, string $to): bool	Moves an uploaded file to a new location
+mt_getrandmax	function mt_getrandmax(): int	Show largest possible random value
+mt_rand	function mt_rand(int $min, int $max): int	Generate a random value via the Mersenne Twister Random Number Generator
+mt_srand	function mt_srand(?int $seed = null, int $mode = MT_RAND_MT19937): void	Seeds the Mersenne Twister Random Number Generator
+natcasesort	function natcasesort(array &$array): true	Sort an array using a case insensitive "natural order" algorithm
+natsort	function natsort(array &$array): true	Sort an array using a "natural order" algorithm
+net_get_interfaces	function net_get_interfaces(): array|false	Get network interfaces Returns an enumeration of network interfaces (adapters) on the local machine.
+next	function next(object|array &$array): mixed	Move forward to next element
+nl2br	function nl2br(string $string, bool $use_xhtml = true): string	Inserts HTML line breaks before all newlines in a string
+nl_langinfo	function nl_langinfo(int $item): string|false	Query language and locale information
+number_format	function number_format(float $num, int $decimals = 0, ?string $decimal_separator = '.', ?string $thousands_separator = ','): string	Format a number with grouped thousands
+ob_clean	function ob_clean(): bool	Clean (erase) the output buffer
+ob_end_clean	function ob_end_clean(): bool	Clean (erase) the output buffer and turn off output buffering
+ob_end_flush	function ob_end_flush(): bool	Flush (send) the output buffer and turn off output buffering
+ob_flush	function ob_flush(): bool	Flush (send) the output buffer
+ob_get_clean	function ob_get_clean(): string|false	Get current buffer contents and delete current output buffer
+ob_get_contents	function ob_get_contents(): string|false	Return the contents of the output buffer
+ob_get_flush	function ob_get_flush(): string|false	Flush the output buffer, return it as a string and turn off output buffering
+ob_get_length	function ob_get_length(): int|false	Return the length of the output buffer
+ob_get_level	function ob_get_level(): int	Return the nesting level of the output buffering mechanism
+ob_get_status	function ob_get_status(bool $full_status = false): array	Get status of output buffers
+ob_implicit_flush	function ob_implicit_flush(bool $enable = true): void	Turn implicit flush on/off
+ob_list_handlers	function ob_list_handlers(): array	List all output handlers in use
+ob_start	function ob_start($callback = null, int $chunk_size = 0, int $flags = PHP_OUTPUT_HANDLER_STDFLAGS): bool	Turn on output buffering
+octdec	function octdec(string $octal_string): int|float	Octal to decimal
+opendir	function opendir(string $directory, $context = null)	Open directory handle
+openlog	function openlog(string $prefix, int $flags, int $facility): true	Open connection to system logger
+ord	function ord(string $character): int	Convert the first byte of a string to a value between 0 and 255
+output_add_rewrite_var	function output_add_rewrite_var(string $name, string $value): bool	Add URL rewriter values
+output_reset_rewrite_vars	function output_reset_rewrite_vars(): bool	Reset URL rewriter values    Version Description     7.1.0  Before PHP 7.1.0, rewrite vars set by output_add_rewrite_var() use the same Session module trans sid output buffer.
+pack	function pack(string $format, mixed ...$values): string	Pack data into binary string
+parse_ini_file	function parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false	Parse a configuration file
+parse_ini_string	function parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false	Parse a configuration string
+parse_str	function parse_str(string $string, &$result): void	Parses the string into variables
+parse_url	function parse_url(string $url, int $component = -1): array|string|int|false|null	Parse a URL and return its components
+passthru	function passthru(string $command, &$result_code = null): ?false	Execute an external program and display raw output
+password_algos	function password_algos(): array	Get available password hashing algorithm IDs
+password_get_info	function password_get_info(string $hash): array	Returns information about the given hash
+password_hash	function password_hash(string $password, string|int|null $algo, array $options = array ( )): string	Creates a password hash
+password_needs_rehash	function password_needs_rehash(string $hash, string|int|null $algo, array $options = array ( )): bool	Checks if the given hash matches the given options
+password_verify	function password_verify(string $password, string $hash): bool	Verifies that a password matches a hash
+pathinfo	function pathinfo(string $path, int $flags = PATHINFO_ALL): array|string	Returns information about a file path
+pclose	function pclose($handle): int	Closes process file pointer
+pfsockopen	function pfsockopen(string $hostname, int $port = -1, &$error_code = null, &$error_message = null, ?float $timeout = null)	Open persistent Internet or Unix domain socket connection
+php_ini_loaded_file	function php_ini_loaded_file(): string|false	Retrieve a path to the loaded php.ini file
+php_ini_scanned_files	function php_ini_scanned_files(): string|false	Return a list of .ini files parsed from the additional ini dir
+php_sapi_name	function php_sapi_name(): string|false	Returns the type of interface between web server and PHP
+php_strip_whitespace	function php_strip_whitespace(string $filename): string	Return source with stripped comments and whitespace
+php_uname	function php_uname(string $mode = 'a'): string	Returns information about the operating system PHP is running on
+phpcredits	function phpcredits(int $flags = CREDITS_ALL): true	Prints out the credits for PHP
+phpinfo	function phpinfo(int $flags = INFO_ALL): true	Outputs information about PHP's configuration
+phpversion	function phpversion(?string $extension = null): string|false	Gets the current PHP version
+pi	function pi(): float	Get value of pi
+popen	function popen(string $command, string $mode)	Opens process file pointer
+pos	function pos(object|array $array): mixed	Alias: {@see current}
+pow	function pow(mixed $num, mixed $exponent): object|int|float	Exponential expression
+preg_filter	function preg_filter(array|string $pattern, array|string $replacement, array|string $subject, int $limit = -1, &$count = null): array|string|null	Perform a regular expression search and replace
+preg_grep	function preg_grep(string $pattern, array $array, int $flags = 0): array|false	Return array entries that match the pattern
+preg_last_error	function preg_last_error(): int	Returns the error code of the last PCRE regex execution
+preg_last_error_msg	function preg_last_error_msg(): string	Returns the error message of the last PCRE regex execution
+preg_match	function preg_match(string $pattern, string $subject, &$matches = null, int $flags = 0, int $offset = 0): int|false	Perform a regular expression match
+preg_match_all	function preg_match_all(string $pattern, string $subject, &$matches = null, int $flags = 0, int $offset = 0): int|false	Perform a global regular expression match
+preg_quote	function preg_quote(string $str, ?string $delimiter = null): string	Quote regular expression characters
+preg_replace	function preg_replace(array|string $pattern, array|string $replacement, array|string $subject, int $limit = -1, &$count = null): array|string|null	Perform a regular expression search and replace
+preg_replace_callback	function preg_replace_callback(array|string $pattern, callable $callback, array|string $subject, int $limit = -1, &$count = null, int $flags = 0): array|string|null	Perform a regular expression search and replace using a callback
+preg_replace_callback_array	function preg_replace_callback_array(array $pattern, array|string $subject, int $limit = -1, &$count = null, int $flags = 0): array|string|null	Perform a regular expression search and replace using callbacks
+preg_split	function preg_split(string $pattern, string $subject, int $limit = -1, int $flags = 0): array|false	Split string by a regular expression
+prev	function prev(object|array &$array): mixed	Rewind the internal array pointer
+print_r	function print_r(mixed $value, bool $return = false): string|true	Prints human-readable information about a variable
+printf	function printf(string $format, mixed ...$values): int	Output a formatted string
+proc_close	function proc_close($process): int	Close a process opened by {@see proc_open} and return the exit code of that process
+proc_get_status	function proc_get_status($process): array	Get information about a process opened by {@see proc_open}
+proc_nice	function proc_nice(int $priority): bool	Change the priority of the current process.
+proc_open	function proc_open(array|string $command, array $descriptor_spec, &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null)	Execute a command and open file pointers for input/output
+proc_terminate	function proc_terminate($process, int $signal = 15): bool	Kills a process opened by proc_open
+property_exists	function property_exists($object_or_class, string $property): bool	Checks if the object or class has a property
+putenv	function putenv(string $assignment): bool	Sets the value of an environment variable
+quoted_printable_decode	function quoted_printable_decode(string $string): string	Convert a quoted-printable string to an 8 bit string
+quoted_printable_encode	function quoted_printable_encode(string $string): string	Convert a 8 bit string to a quoted-printable string
+quotemeta	function quotemeta(string $string): string	Quote meta characters
+rad2deg	function rad2deg(float $num): float	Converts the radian number to the equivalent number in degrees
+rand	function rand(int $min, int $max): int	Generate a random integer
+random_bytes	function random_bytes(int $length): string	Generates cryptographically secure pseudo-random bytes
+random_int	function random_int(int $min, int $max): int	Generates cryptographically secure pseudo-random integers
+range	function range(string|int|float $start, string|int|float $end, int|float $step = 1): array	Create an array containing a range of elements
+rawurldecode	function rawurldecode(string $string): string	Decode URL-encoded strings
+rawurlencode	function rawurlencode(string $string): string	URL-encode according to RFC 3986
+readdir	function readdir($dir_handle = null): string|false	Read entry from directory handle
+readfile	function readfile(string $filename, bool $use_include_path = false, $context = null): int|false	Outputs a file
+readlink	function readlink(string $path): string|false	Returns the target of a symbolic link
+realpath	function realpath(string $path): string|false	Returns canonicalized absolute pathname
+realpath_cache_get	function realpath_cache_get(): array	Get the contents of the realpath cache.
+realpath_cache_size	function realpath_cache_size(): int	Get the amount of memory used by the realpath cache.
+register_shutdown_function	function register_shutdown_function(callable $callback, mixed ...$args): void	Register a function for execution on shutdown
+register_tick_function	function register_tick_function(callable $callback, mixed ...$args): bool	Register a function for execution on each tick
+rename	function rename(string $from, string $to, $context = null): bool	Renames a file or directory
+request_parse_body	function request_parse_body(?array $options = null): array	Read and parse the request body and return the result This function reads the request body and parses it according to the Content-Type header.
+reset	function reset(object|array &$array): mixed	Set the internal pointer of an array to its first element
+restore_error_handler	function restore_error_handler(): true	Restores the previous error handler function
+restore_exception_handler	function restore_exception_handler(): true	Restores the previously defined exception handler function
+rewind	function rewind($stream): bool	Rewind the Iterator to the first element
+rewinddir	function rewinddir($dir_handle = null): void	Rewind directory handle
+rmdir	function rmdir(string $directory, $context = null): bool	Removes directory
+round	function round(int|float $num, int $precision = 0, RoundingMode|int $mode = RoundingMode::HalfAwayFromZero): float	Returns the rounded value of val to specified precision (number of digits after the decimal point).
+rsort	function rsort(array &$array, int $flags = SORT_REGULAR): true	Sort an array in reverse order
+rtrim	function rtrim(string $string, string $characters = '   ' . "\0" . ''): string	Strip whitespace (or other characters) from the end of a string.
+scandir	function scandir(string $directory, int $sorting_order = SCANDIR_SORT_ASCENDING, $context = null): array|false	List files and directories inside the specified path
+serialize	function serialize(mixed $value): string	String representation of object.
+set_error_handler	function set_error_handler(?callable $callback, int $error_levels = E_ALL)	Sets a user-defined error handler function
+set_exception_handler	function set_exception_handler(?callable $callback)	Sets a user-defined exception handler function
+set_file_buffer	function set_file_buffer($stream, int $size): int	Alias: {@see stream_set_write_buffer} Sets the buffering for write operations on the given stream to buffer bytes.
+set_include_path	function set_include_path(string $include_path): string|false	Sets the include_path configuration option
+set_time_limit	function set_time_limit(int $seconds): bool	Limits the maximum execution time
+setcookie	function setcookie(string $name, string $value = '', array|int $expires_or_options = 0, string $path = '', string $domain = '', bool $secure = false, bool $httponly = false): bool	Send a cookie
+setlocale	function setlocale(int $category, $locales, ...$rest): string|false	Set locale information
+setrawcookie	function setrawcookie(string $name, string $value = '', array|int $expires_or_options = 0, string $path = '', string $domain = '', bool $secure = false, bool $httponly = false): bool	Send a cookie without urlencoding the cookie value
+settype	function settype(mixed &$var, string $type): bool	Set the type of a variable
+sha1	function sha1(string $string, bool $binary = false): string	Calculate the sha1 hash of a string
+sha1_file	function sha1_file(string $filename, bool $binary = false): string|false	Calculate the sha1 hash of a file
+shell_exec	function shell_exec(string $command): string|false|null	Execute command via shell and return the complete output as a string
+show_source	function show_source(string $filename, bool $return = false): string|bool	Alias: {@see highlight_file}
+shuffle	function shuffle(array &$array): true	Shuffle an array
+similar_text	function similar_text(string $string1, string $string2, &$percent = null): int	Calculate the similarity between two strings
+sin	function sin(float $num): float	Sine
+sinh	function sinh(float $num): float	Hyperbolic sine
+sizeof	function sizeof(Countable|array $value, int $mode = COUNT_NORMAL): int	Alias: {@see \count}
+sleep	function sleep(int $seconds): int	Delays the program execution for the given number of seconds
+socket_get_status	function socket_get_status($stream): array	Alias: {@see stream_get_meta_data} Retrieves header/meta data from streams/file pointers
+socket_set_blocking	function socket_set_blocking($stream, bool $enable): bool	Alias: {@see stream_set_blocking}
+socket_set_timeout	function socket_set_timeout($stream, int $seconds, int $microseconds = 0): bool	Alias: {@see stream_set_timeout} Set timeout period on a stream
+sort	function sort(array &$array, int $flags = SORT_REGULAR): true	Sort an array
+soundex	function soundex(string $string): string	Calculate the soundex key of a string
+spl_autoload	function spl_autoload(string $class, ?string $file_extensions = null): void	Default implementation for __autoload()
+spl_autoload_call	function spl_autoload_call(string $class): void	Try all registered __autoload() functions to load the requested class
+spl_autoload_extensions	function spl_autoload_extensions(?string $file_extensions = null): string	Register and return default file extensions for spl_autoload
+spl_autoload_functions	function spl_autoload_functions(): array	Return all registered __autoload() functions
+spl_autoload_register	function spl_autoload_register(?callable $callback = null, bool $throw = true, bool $prepend = false): bool	Register given function as __autoload() implementation
+spl_autoload_unregister	function spl_autoload_unregister(callable $callback): bool	Unregister given function as __autoload() implementation
+spl_classes	function spl_classes(): array	Return available SPL classes
+spl_object_hash	function spl_object_hash(object $object): string	Return hash id for given object
+spl_object_id	function spl_object_id(object $object): int	return the integer object handle for given object
+sprintf	function sprintf(string $format, mixed ...$values): string	Return a formatted string
+sqrt	function sqrt(float $num): float	Square root
+srand	function srand(?int $seed = null, int $mode = MT_RAND_MT19937): void	Seed the random number generator Note: As of PHP 7.1.0, {@see srand()} has been made an alias of {@see mt_srand()}.
+sscanf	function sscanf(string $string, string $format, mixed &...$vars): array|int|null	Parses input from a string according to a format
+stat	function stat(string $filename): array|false	Gives information about a file
+str_contains	function str_contains(string $haystack, string $needle): bool	Checks if $needle is found in $haystack and returns a boolean value (true/false) whether or not the $needle was found.
+str_decrement	function str_decrement(string $string): string	Decrement an alphanumeric string Returns the decremented alphanumeric ASCII string.
+str_ends_with	function str_ends_with(string $haystack, string $needle): bool	The function returns {@see true} if the passed $haystack ends with the $needle string or {@see false} otherwise.
+str_getcsv	function str_getcsv(string $string, string $separator = ',', string $enclosure = '"', string $escape = '\\'): array	Parse a CSV string into an array
+str_increment	function str_increment(string $string): string	Increment an alphanumeric string Returns the incremented alphanumeric ASCII string.
+str_ireplace	function str_ireplace(array|string $search, array|string $replace, array|string $subject, &$count = null): array|string	Case-insensitive version of str_replace.
+str_pad	function str_pad(string $string, int $length, string $pad_string = ' ', int $pad_type = STR_PAD_RIGHT): string	Pad a string to a certain length with another string
+str_repeat	function str_repeat(string $string, int $times): string	Repeat a string
+str_replace	function str_replace(array|string $search, array|string $replace, array|string $subject, &$count = null): array|string	Replace all occurrences of the search string with the replacement string
+str_rot13	function str_rot13(string $string): string	Perform the rot13 transform on a string
+str_shuffle	function str_shuffle(string $string): string	Randomly shuffles a string
+str_split	function str_split(string $string, int $length = 1): array	Convert a string to an array
+str_starts_with	function str_starts_with(string $haystack, string $needle): bool	The function returns {@see true} if the passed $haystack starts from the $needle string or {@see false} otherwise.
+str_word_count	function str_word_count(string $string, int $format = 0, ?string $characters = null): array|int	Return information about words used in a string
+strcasecmp	function strcasecmp(string $string1, string $string2): int	Binary safe case-insensitive string comparison
+strchr	function strchr(string $haystack, string $needle, bool $before_needle = false): string|false	Alias: {@see strstr}
+strcmp	function strcmp(string $string1, string $string2): int	Binary safe string comparison
+strcoll	function strcoll(string $string1, string $string2): int	Locale based string comparison
+strcspn	function strcspn(string $string, string $characters, int $offset = 0, ?int $length = null): int	Find length of initial segment not matching mask
+stream_bucket_append	function stream_bucket_append($brigade, StreamBucket $bucket): void	Append bucket to brigade
+stream_bucket_make_writeable	function stream_bucket_make_writeable($brigade): ?StreamBucket	Return a bucket object from the brigade for operating on
+stream_bucket_new	function stream_bucket_new($stream, string $buffer): StreamBucket	Create a new bucket for use on the current stream
+stream_bucket_prepend	function stream_bucket_prepend($brigade, StreamBucket $bucket): void	Prepend bucket to brigade
+stream_context_create	function stream_context_create(?array $options = null, ?array $params = null)	Create a stream context
+stream_context_get_default	function stream_context_get_default(?array $options = null)	Retreive the default stream context
+stream_context_get_options	function stream_context_get_options($stream_or_context): array	Retrieve options for a stream/wrapper/context
+stream_context_get_params	function stream_context_get_params($context): array	Retrieves parameters from a context
+stream_context_set_default	function stream_context_set_default(array $options)	Set the default stream context
+stream_context_set_option	function stream_context_set_option($context, array|string $wrapper_or_options, ?string $option_name = null, mixed $value): true	Sets an option for a stream/wrapper/context
+stream_context_set_options	function stream_context_set_options($context, array $options): true	Sets options on the specified context
+stream_context_set_params	function stream_context_set_params($context, array $params): true	Set parameters for a stream/wrapper/context
+stream_copy_to_stream	function stream_copy_to_stream($from, $to, ?int $length = null, int $offset = 0): int|false	Copies data from one stream to another
+stream_filter_append	function stream_filter_append($stream, string $filter_name, int $mode = 0, mixed $params)	Attach a filter to a stream
+stream_filter_prepend	function stream_filter_prepend($stream, string $filter_name, int $mode = 0, mixed $params)	Attach a filter to a stream
+stream_filter_register	function stream_filter_register(string $filter_name, string $class): bool	Register a user defined stream filter
+stream_filter_remove	function stream_filter_remove($stream_filter): bool	Remove a filter from a stream
+stream_get_contents	function stream_get_contents($stream, ?int $length = null, int $offset = -1): string|false	Reads remainder of a stream into a string
+stream_get_filters	function stream_get_filters(): array	Retrieve list of registered filters
+stream_get_line	function stream_get_line($stream, int $length, string $ending = ''): string|false	Gets line from stream resource up to a given delimiter
+stream_get_meta_data	function stream_get_meta_data($stream): array	Retrieves header/meta data from streams/file pointers
+stream_get_transports	function stream_get_transports(): array	Retrieve list of registered socket transports
+stream_get_wrappers	function stream_get_wrappers(): array	Retrieve list of registered streams
+stream_is_local	function stream_is_local($stream): bool	Checks if a stream is a local stream
+stream_isatty	function stream_isatty($stream): bool	Check if a stream is a TTY
+stream_register_wrapper	function stream_register_wrapper(string $protocol, string $class, int $flags = 0): bool	Alias: {@see stream_wrapper_register} Register a URL wrapper implemented as a PHP class
+stream_resolve_include_path	function stream_resolve_include_path(string $filename): string|false	Resolve filename against the include path according to the same rules as fopen()/include().
+stream_select	function stream_select(?array &$read, ?array &$write, ?array &$except, ?int $seconds, ?int $microseconds = null): int|false	Runs the equivalent of the select() system call on the given arrays of streams with a timeout specified by tv_sec and tv_usec
+stream_set_blocking	function stream_set_blocking($stream, bool $enable): bool	Set blocking/non-blocking mode on a stream
+stream_set_chunk_size	function stream_set_chunk_size($stream, int $size): int	Set the stream chunk size.
+stream_set_read_buffer	function stream_set_read_buffer($stream, int $size): int	Sets read file buffering on the given stream
+stream_set_timeout	function stream_set_timeout($stream, int $seconds, int $microseconds = 0): bool	Set timeout period on a stream
+stream_set_write_buffer	function stream_set_write_buffer($stream, int $size): int	Sets write file buffering on the given stream
+stream_socket_accept	function stream_socket_accept($socket, ?float $timeout = null, &$peer_name = null)	Accept a connection on a socket created by {@see stream_socket_server}
+stream_socket_client	function stream_socket_client(string $address, &$error_code = null, &$error_message = null, ?float $timeout = null, int $flags = STREAM_CLIENT_CONNECT, $context = null)	Open Internet or Unix domain socket connection
+stream_socket_enable_crypto	function stream_socket_enable_crypto($stream, bool $enable, ?int $crypto_method = null, $session_stream = null): int|bool	Turns encryption on/off on an already connected socket
+stream_socket_get_name	function stream_socket_get_name($socket, bool $remote): string|false	Retrieve the name of the local or remote sockets
+stream_socket_pair	function stream_socket_pair(int $domain, int $type, int $protocol): array|false	Creates a pair of connected, indistinguishable socket streams
+stream_socket_recvfrom	function stream_socket_recvfrom($socket, int $length, int $flags = 0, &$address = null): string|false	Receives data from a socket, connected or not
+stream_socket_sendto	function stream_socket_sendto($socket, string $data, int $flags = 0, string $address = ''): int|false	Sends a message to a socket, whether it is connected or not
+stream_socket_server	function stream_socket_server(string $address, &$error_code = null, &$error_message = null, int $flags = 12, $context = null)	Create an Internet or Unix domain server socket
+stream_socket_shutdown	function stream_socket_shutdown($stream, int $mode): bool	Shutdown a full-duplex connection
+stream_supports_lock	function stream_supports_lock($stream): bool	Tells whether the stream supports locking.
+stream_wrapper_register	function stream_wrapper_register(string $protocol, string $class, int $flags = 0): bool	Register a URL wrapper implemented as a PHP class
+stream_wrapper_restore	function stream_wrapper_restore(string $protocol): bool	Restores a previously unregistered built-in wrapper
+stream_wrapper_unregister	function stream_wrapper_unregister(string $protocol): bool	Unregister a URL wrapper
+strip_tags	function strip_tags(string $string, array|string|null $allowed_tags = null): string	Strip HTML and PHP tags from a string
+stripcslashes	function stripcslashes(string $string): string	Un-quote string quoted with addcslashes
+stripos	function stripos(string $haystack, string $needle, int $offset = 0): int|false	Find position of first occurrence of a case-insensitive string
+stripslashes	function stripslashes(string $string): string	Un-quotes a quoted string
+stristr	function stristr(string $haystack, string $needle, bool $before_needle = false): string|false	Case-insensitive strstr
+strlen	function strlen(string $string): int	Get string length
+strnatcasecmp	function strnatcasecmp(string $string1, string $string2): int	Case insensitive string comparisons using a "natural order" algorithm
+strnatcmp	function strnatcmp(string $string1, string $string2): int	String comparisons using a "natural order" algorithm
+strncasecmp	function strncasecmp(string $string1, string $string2, int $length): int	Binary safe case-insensitive string comparison of the first n characters
+strncmp	function strncmp(string $string1, string $string2, int $length): int	Binary safe string comparison of the first n characters
+strpbrk	function strpbrk(string $string, string $characters): string|false	Search a string for any of a set of characters
+strpos	function strpos(string $haystack, string $needle, int $offset = 0): int|false	Find the position of the first occurrence of a substring in a string
+strrchr	function strrchr(string $haystack, string $needle, bool $before_needle = false): string|false	Find the last occurrence of a character in a string
+strrev	function strrev(string $string): string	Reverse a string
+strripos	function strripos(string $haystack, string $needle, int $offset = 0): int|false	Find position of last occurrence of a case-insensitive string in a string
+strrpos	function strrpos(string $haystack, string $needle, int $offset = 0): int|false	Find the position of the last occurrence of a substring in a string
+strspn	function strspn(string $string, string $characters, int $offset = 0, ?int $length = null): int	Finds the length of the initial segment of a string consisting entirely of characters contained within a given mask.
+strstr	function strstr(string $haystack, string $needle, bool $before_needle = false): string|false	Find the first occurrence of a string
+strtok	function strtok(string $string, ?string $token = null): string|false	Tokenize string Note that only the first call to strtok uses the string argument.
+strtolower	function strtolower(string $string): string	Make a string lowercase
+strtotime	function strtotime(string $datetime, ?int $baseTimestamp = null): int|false	Parse about any English textual datetime description into a Unix timestamp
+strtoupper	function strtoupper(string $string): string	Make a string uppercase
+strtr	function strtr(string $string, array|string $from, ?string $to = null): string	Translate characters or replace substrings
+strval	function strval(mixed $value): string	Get string value of a variable
+substr	function substr(string $string, int $offset, ?int $length = null): string	Returns the portion of string specified by the offset and length parameters.
+substr_compare	function substr_compare(string $haystack, string $needle, int $offset, ?int $length = null, bool $case_insensitive = false): int	Binary safe comparison of two strings from an offset, up to length characters
+substr_count	function substr_count(string $haystack, string $needle, int $offset = 0, ?int $length = null): int	Count the number of substring occurrences
+substr_replace	function substr_replace(array|string $string, array|string $replace, array|int $offset, array|int|null $length = null): array|string	Replace text within a portion of a string
+symlink	function symlink(string $target, string $link): bool	Creates a symbolic link
+sys_get_temp_dir	function sys_get_temp_dir(): string	Returns directory path used for temporary files
+sys_getloadavg	function sys_getloadavg(): array|false	Gets system load average
+syslog	function syslog(int $priority, string $message): true	Generate a system log message
+system	function system(string $command, &$result_code = null): string|false	Execute an external program and display the output
+tan	function tan(float $num): float	Tangent
+tanh	function tanh(float $num): float	Hyperbolic tangent
+tempnam	function tempnam(string $directory, string $prefix): string|false	Create file with unique file name
+time	function time(): int	Return current Unix timestamp
+time_nanosleep	function time_nanosleep(int $seconds, int $nanoseconds): array|bool	Delay for a number of seconds and nanoseconds
+time_sleep_until	function time_sleep_until(float $timestamp): bool	Make the script sleep until the specified time
+timezone_abbreviations_list	function timezone_abbreviations_list(): array	Returns associative array containing dst, offset and the timezone name Alias: {@see DateTimeZone::listAbbreviations}
+timezone_identifiers_list	function timezone_identifiers_list(int $timezoneGroup = DateTimeZone::ALL, ?string $countryCode = null): array	Returns a numerically indexed array containing all defined timezone identifiers Alias: {@see DateTimeZone::listIdentifiers()}
+timezone_location_get	function timezone_location_get(DateTimeZone $object): array|false	Alias: {@see DateTimeZone::getLocation}
+timezone_name_from_abbr	function timezone_name_from_abbr(string $abbr, int $utcOffset = -1, int $isDST = -1): string|false	Returns the timezone name from abbreviation
+timezone_name_get	function timezone_name_get(DateTimeZone $object): string	Alias: {@see DateTimeZone::getName}
+timezone_offset_get	function timezone_offset_get(DateTimeZone $object, DateTimeInterface $datetime): int	Alias:
+timezone_open	function timezone_open(string $timezone): DateTimeZone|false	Returns new DateTimeZone object
+timezone_transitions_get	function timezone_transitions_get(DateTimeZone $object, int $timestampBegin = PHP_INT_MIN, int $timestampEnd = PHP_INT_MAX): array|false	Returns all transitions for the timezone Alias: {@see DateTimeZone::getTransitions}
+timezone_version_get	function timezone_version_get(): string	Gets the version of the timezonedb
+tmpfile	function tmpfile()	Creates a temporary file
+touch	function touch(string $filename, ?int $mtime = null, ?int $atime = null): bool	Sets access and modification time of file
+trait_exists	function trait_exists(string $trait, bool $autoload = true): bool	Checks if the trait exists
+trigger_error	function trigger_error(string $message, int $error_level = E_USER_NOTICE): true	Generates a user-level error/warning/notice message
+trim	function trim(string $string, string $characters = '   ' . "\0" . ''): string	Strip whitespace (or other characters) from the beginning and end of a string
+uasort	function uasort(array &$array, callable $callback): true	Sort an array with a user-defined comparison function and maintain index association
+ucfirst	function ucfirst(string $string): string	Make a string's first character uppercase
+ucwords	function ucwords(string $string, string $separators = '   '): string	Uppercase the first character of each word in a string
+uksort	function uksort(array &$array, callable $callback): true	Sort an array by keys using a user-defined comparison function
+umask	function umask(?int $mask = null): int	Changes the current umask
+uniqid	function uniqid(string $prefix = '', bool $more_entropy = false): string	Generate a unique ID
+unlink	function unlink(string $filename, $context = null): bool	Deletes a file
+unpack	function unpack(string $format, string $string, int $offset = 0): array|false	Unpack data from binary string
+unregister_tick_function	function unregister_tick_function(callable $callback): void	De-register a function for execution on each tick
+unserialize	function unserialize(string $data, array $options = array ( )): mixed	Constructs the object.
+urldecode	function urldecode(string $string): string	Decodes URL-encoded string
+urlencode	function urlencode(string $string): string	URL-encodes string
+user_error	function user_error(string $message, int $error_level = E_USER_NOTICE): true	Alias of trigger_error
+usleep	function usleep(int $microseconds): void	Delay execution in microseconds
+usort	function usort(array &$array, callable $callback): true	Sort an array by values using a user-defined comparison function
+var_dump	function var_dump(mixed $value, mixed ...$values): void	Dumps information about a variable
+var_export	function var_export(mixed $value, bool $return = false): ?string	Outputs or returns a parsable string representation of a variable
+version_compare	function version_compare(string $version1, string $version2, ?string $operator = null): int|bool	Compares two "PHP-standardized" version number strings
+vfprintf	function vfprintf($stream, string $format, array $values): int	Write a formatted string to a stream
+vprintf	function vprintf(string $format, array $values): int	Output a formatted string
+vsprintf	function vsprintf(string $format, array $values): string	Return a formatted string
+wordwrap	function wordwrap(string $string, int $width = 75, string $break = ' ', bool $cut_long_words = false): string	Wraps a string to a given number of characters
+zend_version	function zend_version(): string	Gets the version of the current Zend engine
