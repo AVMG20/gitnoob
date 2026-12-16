@@ -6,8 +6,7 @@
 // script exists because the steps around that tag have to happen in one order
 // and none of them can be left out. The tag is what people download, but the
 // number the app reports, and the number an installed copy compares against
-// when it asks whether an update exists, comes from tauri.conf.json and
-// Cargo.toml. Tag a commit that still says the old number and every copy that
+// when it asks whether an update exists, comes from Cargo.toml. Tag a commit that still says the old number and every copy that
 // has already taken the update keeps being offered it, forever.
 //
 // The suites run first and a failure ends it: a release is the one build
@@ -94,23 +93,20 @@ function put(path, find, replace) {
  * other two match a line's start and stop before its end, so a carriage return
  * never comes into it.
  */
-const VERSIONED = ['src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']
+// The app (the GPUI one at the root) and its core crate carry the same number.
+// src-tauri/ is the old Tauri app, kept for reference and no longer released.
+const VERSIONED = ['Cargo.toml', 'crates/core/Cargo.toml', 'Cargo.lock']
 
 function writeVersion() {
-  put('src-tauri/tauri.conf.json', /^ {2}"version": "([^"]+)"/m, `  "version": "${version}"`)
-  put('src-tauri/Cargo.toml', /^version = "([^"]+)"/m, `version = "${version}"`)
-  put(
-    'src-tauri/Cargo.lock',
-    /(?<=name = "gitnoob"\r?\n)version = "([^"]+)"/,
-    `version = "${version}"`
-  )
+  put('Cargo.toml', /^version = "([^"]+)"/m, `version = "${version}"`)
+  put('crates/core/Cargo.toml', /^version = "([^"]+)"/m, `version = "${version}"`)
+  put('Cargo.lock', /(?<=name = "gitnoob"\r?\n)version = "([^"]+)"/, `version = "${version}"`)
+  put('Cargo.lock', /(?<=name = "gitnoob-core"\r?\n)version = "([^"]+)"/, `version = "${version}"`)
 }
 
 /** The number the app currently reports, which the new one has to beat. */
 function currentVersion() {
-  return readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8').match(
-    /^ {2}"version": "([^"]+)"/m
-  )?.[1]
+  return readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m)?.[1]
 }
 
 // What the workflow asks for: the files, and nothing else. None of the checks
@@ -156,8 +152,6 @@ function mutate(command, ...rest) {
 function read(command, ...rest) {
   return execFileSync(command, rest, { cwd: root, encoding: 'utf8' }).trim()
 }
-
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 // --- the checks
 
@@ -213,8 +207,7 @@ if (!flags.has('--skip-tests')) {
   // Run even under --dry-run: they change nothing, and a rehearsal that skipped
   // the one step that can fail would not be worth running.
   console.log('  Tests\n')
-  run('cargo', 'test', '--quiet', '--manifest-path', 'src-tauri/Cargo.toml')
-  run(npm, 'test')
+  run('cargo', 'test', '--quiet', '--workspace')
 }
 
 console.log('\n  Version\n')
@@ -248,6 +241,6 @@ const pages = repo.startsWith('https://github.com/')
 console.log(`
   ${tag} is on its way.
 
-  The workflow drafts the release, builds macOS, Windows and Linux, and
-  publishes only once all three have uploaded.
+  The workflow builds macOS, Windows and Linux, signs the update bundles,
+  and publishes the release once all three have built.
 ${pages}`)

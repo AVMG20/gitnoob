@@ -13,7 +13,9 @@ edition = "2024"
 [dependencies]
 gitnoob-core = { path = "crates/core" }
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+# runtime_shaders and font-kit are for macOS, wayland and x11 for Linux; each only reaches its own
+# platform crate, so listing them all is harmless elsewhere.
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "wayland", "x11"] }
 gpui-component = { version = "1.0.0", features = [
     "tree-sitter",
     # Code highlighting. PHP, Python and Go are registered from the grammar crates the core

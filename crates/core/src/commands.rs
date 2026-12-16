@@ -1909,6 +1909,11 @@ pub fn check_update(state: &AppState, force: Option<bool>) -> Result<Option<upda
     update::check(state, force.unwrap_or(false))
 }
 
+/// Downloads, verifies and puts `update` in place; see [`update::install`].
+pub fn install_update(update: &update::Update) -> Result<update::Restart, String> {
+    update::install(update)
+}
+
 /// The version compiled into this build.
 pub fn app_version() -> String {
     update::current_version().to_string()

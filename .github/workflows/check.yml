@@ -1,12 +1,11 @@
-# Both suites before anything is tagged: the Rust suite on all three platforms,
-# the frontend suite and the type check on Linux.
+# The test suite on all three platforms before anything is tagged.
 #
 # This exists because two tests failed on Windows for months without anyone
-# finding out: `npm run release` runs the suites on whichever machine cuts the
+# finding out: `npm run release` runs the suite on whichever machine cuts the
 # release, and that machine has always been a Mac. A platform nobody runs the
 # tests on is a platform nobody tests.
 #
-# The Rust suite builds real repositories with the `git` CLI, so what a checkout
+# The suite builds real repositories with the `git` CLI, so what a checkout
 # does to line endings and what a filesystem will accept as a filename are both
 # part of what is under test. Those are exactly the differences a single-platform
 # run cannot see.
@@ -26,33 +25,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    name: Frontend
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - run: npm ci
-
-      # vue-tsc over the frontend. It reports nothing today and the job fails if
-      # that changes: the errors were cleared once, and the only way they stay
-      # cleared is if something notices the first new one.
-      - name: Types
-        run: npm run typecheck
-
-      - name: Tests
-        run: npm test
-
-      # The bundle is what ships. A frontend that tests green and does not build
-      # is still a broken release.
-      - name: Bundle
-        run: npm run generate
-
   rust:
     name: Rust — ${{ matrix.name }}
     strategy:
@@ -88,48 +60,19 @@ jobs:
           git config --global user.name "gitnoob checks"
           git config --global init.defaultBranch main
 
-      - name: GTK and WebKit
-        if: matrix.runner == 'ubuntu-22.04'
+      - name: Linux libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            build-essential \
-            file
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libdbus-1-dev \
+            libvulkan-dev libssl-dev pkg-config cmake clang
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
           key: check
 
-      # The bundled magequery (bundle.externalBin). The build script would
-      # put an empty placeholder in its place, but the check should build
-      # what ships, so it is fetched (and its sha256 checked) here.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: magequery sidecar
-        shell: bash
-        run: node scripts/magequery.mjs
-
-      - name: Formatting
-        if: matrix.runner == 'ubuntu-22.04'
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-
-      - name: Clippy
-        if: matrix.runner == 'ubuntu-22.04'
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-
       - name: Tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --workspace

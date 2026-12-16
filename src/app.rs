@@ -271,6 +271,21 @@ pub fn open_worktree(path: PathBuf, from: PathBuf, window: &mut Window, cx: &mut
 }
 
 /// Quits after writing every editor's pending edits; asks first when some could not be saved.
+/// Quits (the usual way: drafts saved, unsaved edits asked about) and then starts `restart`,
+/// the update just installed.
+pub fn quit_and_restart(restart: gitnoob_core::update::Restart, cx: &mut App) {
+    match shell(cx) {
+        Some(s) => s.update(cx, |this, cx| {
+            this.restart = Some(restart);
+            this.quit_guarded(cx)
+        }),
+        None => {
+            let _ = gitnoob_core::update::restart(&restart);
+            cx.quit()
+        }
+    }
+}
+
 pub fn request_quit(cx: &mut App) {
     match shell(cx) {
         Some(s) => s.update(cx, |this, cx| this.quit_guarded(cx)),
@@ -360,6 +375,8 @@ pub struct GitnoobApp {
     pub(crate) picker: Option<(Entity<Picker>, Subscription)>,
     pub(crate) search: Option<(Entity<SearchView>, Subscription)>,
     pub(crate) update: Option<gitnoob_core::update::Update>,
+    /// An installed update to start once the app has quit.
+    restart: Option<gitnoob_core::update::Restart>,
     pub(crate) opening: Vec<PathBuf>,
     last_bounds: Option<WindowBounds>,
     quitting: bool,
@@ -411,6 +428,7 @@ impl GitnoobApp {
             picker: None,
             search: None,
             update: None,
+            restart: None,
             opening: Vec::new(),
             last_bounds: Some(window.window_bounds()),
             quitting: false,
@@ -471,6 +489,11 @@ impl GitnoobApp {
                 cx.update(|cx| {
                     if let Some(b) = shell(cx).and_then(|s| s.read(cx).last_bounds) {
                         save_window(cx, b);
+                    }
+                    if let Some(r) = shell(cx).and_then(|s| s.update(cx, |this, _| this.restart.take())) {
+                        if let Err(e) = gitnoob_core::update::restart(&r) {
+                            eprintln!("{e}");
+                        }
                     }
                     cx.quit();
                 })

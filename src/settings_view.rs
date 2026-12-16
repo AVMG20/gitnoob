@@ -20,6 +20,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::Disableable as _;
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::switch::Switch;
@@ -243,6 +244,9 @@ pub struct SettingsView {
     recording: Option<&'static str>,
     update: Option<Result<Option<gitnoob_core::update::Update>, String>>,
     checking: bool,
+    /// Downloading and putting an update in place; then what went wrong, if anything.
+    installing: bool,
+    install_error: Option<String>,
     /// The search box at the top of the nav, and what is in it.
     search: Entity<InputState>,
     query: String,
@@ -311,6 +315,8 @@ impl SettingsView {
             recording: None,
             update: None,
             checking: false,
+            installing: false,
+            install_error: None,
             search,
             query: String::new(),
             results: Vec::new(),
@@ -505,6 +511,26 @@ impl SettingsView {
                     Ok(t) => (t.ok, t.message),
                     Err(e) => (false, e),
                 });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, update: gitnoob_core::update::Update, cx: &mut Context<Self>) {
+        self.installing = true;
+        self.install_error = None;
+        cx.notify();
+        let task = state::call(cx, move |_| cmd::install_update(&update));
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                this.installing = false;
+                match res {
+                    Ok(restart) => crate::app::quit_and_restart(restart, cx),
+                    Err(e) => this.install_error = Some(e),
+                }
                 cx.notify();
             })
             .ok();
@@ -934,19 +960,35 @@ impl SettingsView {
             "check_updates" => toggle(g.check_updates, |g, v| g.check_updates = v),
             "check_now" => {
                 let mut body = v_flex().gap(u(14.)).child(h_flex().child(Button::new("check-now").label(if self.checking { "Checking…" } else { s.label }).outline().on_click(cx.listener(|this, _, _, cx| this.check_now(cx)))));
-                match &self.update {
+                // What the check at launch found, until "Check now" is pressed here.
+                let known = self.update.clone().or_else(|| crate::app::shell(cx).and_then(|s| s.read(cx).update.clone()).map(|u| Ok(Some(u))));
+                match &known {
                     Some(Ok(Some(u_))) => {
                         let page = u_.page.clone();
-                        let asset = u_.asset_url.clone();
+                        // A copy that can install the update itself offers that; the download is
+                        // for one that cannot (a .deb install, say).
+                        let asset = u_.asset_url.clone().filter(|_| u_.bundle.is_none());
+                        let installable = u_.bundle.is_some().then(|| u_.clone());
+                        let installing = self.installing;
                         body = body
                             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("gitnoob {} is available", u_.version)))
                             .child(div().id("notes").max_h(u(220.)).overflow_y_scroll().text_size(u(13.)).text_color(c.muted).whitespace_normal().child(u_.notes.clone()))
                             .child(
                                 h_flex()
                                     .gap(u(8.))
+                                    .when_some(installable, |el, up| {
+                                        el.child(
+                                            Button::new("install")
+                                                .label(if installing { "Installing…" } else { "Install and restart" })
+                                                .primary()
+                                                .disabled(installing)
+                                                .on_click(cx.listener(move |this, _, _, cx| this.install_update(up.clone(), cx))),
+                                        )
+                                    })
                                     .when_some(asset, |el, a| el.child(Button::new("dl").label("Download").primary().on_click(move |_, _, cx| cx.open_url(&a))))
                                     .child(Button::new("page").label("Release page").outline().on_click(move |_, _, cx| cx.open_url(&page))),
-                            );
+                            )
+                            .when_some(self.install_error.clone(), |el, e| el.child(div().text_size(u(13.5)).text_color(c.danger).whitespace_normal().child(e)));
                     }
                     Some(Ok(None)) => body = body.child(div().text_size(u(13.5)).text_color(c.success).child("You have the latest version.")),
                     Some(Err(e)) => body = body.child(div().text_size(u(13.5)).text_color(c.danger).child(e.clone())),
