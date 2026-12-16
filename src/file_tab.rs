@@ -95,6 +95,9 @@ pub struct FileTab {
     spec: FileSpec,
     focus: FocusHandle,
     mode: Mode,
+    /// A change opened in File mode keeps the keys on the tab, so Tab switches to Diff instead of
+    /// indenting, until a click puts the caret in the editor.
+    keys_on_tab: bool,
     staged: bool,
     diff: Option<Entity<DiffView>>,
     editor: Option<Entity<FileEditor>>,
@@ -144,6 +147,7 @@ impl FileTab {
             spec,
             focus: cx.focus_handle(),
             mode: if opts.diff && !as_file { Mode::Diff } else { Mode::File },
+            keys_on_tab: opts.diff && as_file,
             staged: opts.staged,
             diff: None,
             editor: None,
@@ -233,6 +237,9 @@ impl FileTab {
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.mode {
             Mode::File => {
+                if self.keys_on_tab {
+                    return self.focus.clone();
+                }
                 if let Some(e) = &self.editor {
                     return e.read(cx).focus_handle(cx);
                 }
@@ -346,6 +353,7 @@ impl FileTab {
     /// The center asks for this tab again (another click on the file, a jump).
     pub fn retarget(&mut self, opts: &OpenOpts, window: &mut Window, cx: &mut Context<Self>) {
         let diff = opts.diff && !prefers_file(&self.spec, cx);
+        self.keys_on_tab = opts.diff && !diff && self.status(cx).changed();
         let mode = if diff && (matches!(self.spec, FileSpec::Commit { .. }) || self.status(cx).changed()) { Mode::Diff } else { Mode::File };
         if opts.diff && self.staged != opts.staged {
             self.staged = opts.staged;
