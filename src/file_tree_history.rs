@@ -1,7 +1,7 @@
 //! File history and folder history (the Files tree's and the changes list's Git menu): the last
 //! commits that touched a path, in a small dialog. A file's commit opens what it did to that file;
 //! a folder's commit is selected in the graph. ↑ ↓ ↵ work, Esc closes.
-use crate::diff_style::{code_font, icon};
+use crate::diff_style::code_font;
 use crate::graph_util::relative_time;
 use crate::project::Project;
 use crate::theme::{u, ui};
@@ -99,20 +99,23 @@ impl Render for FileHistory {
                 .flex_col()
                 .children(list.iter().enumerate().map(|(ix, fc)| {
                     let on = ix == self.selected;
+                    // One line per commit: message, author, date, hash. The meta columns never wrap.
                     h_flex()
                         .id(("hist", ix))
-                        .h(u(36.))
-                        .px(u(10.))
-                        .gap(u(12.))
+                        .flex_none()
+                        .h(u(30.))
+                        .px(u(8.))
+                        .gap(u(10.))
                         .rounded(px(4.))
                         .cursor_pointer()
+                        .text_size(u(13.))
+                        .whitespace_nowrap()
                         .when(on, |d| d.bg(c.selected))
                         .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                        .child(icon("git-commit-horizontal").size(u(14.)).text_color(c.placeholder))
-                        .child(div().flex_1().min_w_0().truncate().text_size(u(13.5)).child(if fc.summary.is_empty() { fc.short.clone() } else { fc.summary.clone() }))
-                        .child(div().flex_none().max_w(u(140.)).truncate().text_size(u(12.5)).text_color(c.muted).child(fc.author.clone()))
-                        .child(div().flex_none().w(u(64.)).text_right().text_size(u(12.5)).text_color(c.muted).child(relative_time(fc.time)))
-                        .child(div().flex_none().text_size(u(12.)).font_family(code_font(cx)).text_color(c.placeholder).child(fc.short.clone()))
+                        .child(div().flex_1().min_w_0().truncate().child(if fc.summary.is_empty() { fc.short.clone() } else { fc.summary.clone() }))
+                        .child(div().flex_none().w(u(110.)).truncate().text_size(u(12.)).text_color(c.muted).child(fc.author.clone()))
+                        .child(div().flex_none().w(u(82.)).text_right().text_size(u(12.)).text_color(c.muted).child(relative_time(fc.time)))
+                        .child(div().flex_none().w(u(56.)).text_right().text_size(u(12.)).font_family(code_font(cx)).text_color(c.placeholder).child(fc.short.clone()))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.pick(ix, ev.click_count() > 1, window, cx)))
                 }))
                 .into_any_element(),

@@ -484,7 +484,7 @@ pub const CODE_FONT_MIN: u32 = 9;
 pub const CODE_FONT_MAX: u32 = 28;
 
 fn default_code_font() -> u32 {
-    12
+    13
 }
 
 fn code_font_in_range<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
@@ -1306,7 +1306,7 @@ mod tests {
     #[test]
     fn the_code_font_size_defaults_and_stays_in_range() {
         let global: Global = serde_json::from_str("{}").unwrap();
-        assert_eq!(global.editor_font_size, 12);
+        assert_eq!(global.editor_font_size, 13);
         let big: Global = serde_json::from_str(r#"{"editor_font_size": 400}"#).unwrap();
         assert_eq!(big.editor_font_size, CODE_FONT_MAX);
         let small: Global = serde_json::from_str(r#"{"editor_font_size": 2}"#).unwrap();

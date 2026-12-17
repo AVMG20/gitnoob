@@ -68,7 +68,7 @@ pub fn code_font(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
-/// The code font size from Settings → Editor (`editor_font_size`, default 12-13), scaled by zoom.
+/// The code font size from Settings → Editor (`editor_font_size`, default 13), scaled by zoom.
 pub fn code_size(cx: &App) -> Pixels {
     let size = crate::state::config(cx).global.editor_font_size.clamp(9, 24) as f32;
     let zoom = crate::state::config(cx).global.ui_zoom;

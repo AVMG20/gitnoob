@@ -1275,7 +1275,14 @@ impl Render for FileEditor {
         let note = note.or_else(|| self.missing.then(|| SharedString::from("Deleted on disk. What is shown is what it held.")));
         div()
             .id("file-editor")
-            .key_context("FileEditor")
+            .key_context({
+                let mut kc = KeyContext::default();
+                kc.add("FileEditor");
+                if self.save_state == SaveState::ReadOnly {
+                    kc.add("read_only");
+                }
+                kc
+            })
             .size_full()
             .flex()
             .flex_col()

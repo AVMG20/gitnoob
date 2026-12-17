@@ -26,6 +26,8 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-d", ToggleMode, Some("FileTab")),
             // Tab switches too, except while typing in the editor (its own Tab indents).
             KeyBinding::new("tab", TabMode, Some("FileTab")),
+            // In a read-only editor (a commit's file) Tab switches back to Diff instead of indenting.
+            KeyBinding::new("tab", TabMode, Some("read_only > Input")),
             KeyBinding::new("cmd-s", StageThisFile, Some("FileTab")),
         ]);
     });
@@ -501,11 +503,14 @@ impl FileTab {
 
     /// The user picked Diff or File on a working-tree file: changed files open that way from now on.
     fn choose_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let file = mode == Mode::File;
         if matches!(self.spec, FileSpec::Work { .. }) {
-            let file = mode == Mode::File;
             if crate::shell_store::get(cx).open_changes_as_file != file {
                 crate::shell_store::update(cx, |s| s.open_changes_as_file = file);
             }
+        } else {
+            // The commit's file list opens the next files the same way.
+            self.project.update(cx, |p, _| p.commit_files_as_file = file);
         }
         self.set_mode(mode, window, cx);
     }

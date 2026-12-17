@@ -76,6 +76,8 @@ pub struct Project {
     /// The commit selected in the graph (the right panel shows its details), `None` = the
     /// working tree.
     pub selected_commit: Option<String>,
+    /// A commit's files open in File mode (the last Diff/File pick on one); not saved.
+    pub commit_files_as_file: bool,
     /// Labels of operations running now ("Pulling…"); the status bar shows the first.
     pub busy: Vec<SharedString>,
     /// The last load error (e.g. the folder is no longer a repository).
@@ -191,6 +193,7 @@ impl Project {
             graph_limit: limit,
             solo: Vec::new(),
             selected_commit: None,
+            commit_files_as_file: false,
             busy: Vec::new(),
             error: None,
             refresh_seq: 0,
