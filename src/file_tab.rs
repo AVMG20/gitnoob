@@ -508,9 +508,15 @@ impl FileTab {
             if crate::shell_store::get(cx).open_changes_as_file != file {
                 crate::shell_store::update(cx, |s| s.open_changes_as_file = file);
             }
-        } else {
-            // The commit's file list opens the next files the same way.
-            self.project.update(cx, |p, _| p.commit_files_as_file = file);
+        } else if let FileSpec::Commit { oid, path } = &self.spec {
+            // The commit's file list opens the next files the same way, and takes ↑ ↓ back in Diff.
+            let ev = (!file).then(|| ProjectEvent::StepCommitFile { oid: oid.clone(), path: path.clone(), delta: 0 });
+            self.project.update(cx, |p, cx| {
+                p.commit_files_as_file = file;
+                if let Some(ev) = ev {
+                    cx.emit(ev);
+                }
+            });
         }
         self.set_mode(mode, window, cx);
     }

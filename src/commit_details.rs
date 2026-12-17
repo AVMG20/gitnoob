@@ -4,7 +4,7 @@
 use crate::changes_list::{self, Entry, Row};
 use crate::diff_style::{code_font, icon, work};
 use crate::graph_util::{copy, full_time, relative_time};
-use crate::project::{Project, Reviews};
+use crate::project::{Project, ProjectEvent, Reviews};
 use crate::theme::{u, ui};
 use crate::views::CenterItem;
 use gitnoob_core::diff::CommitDetail;
@@ -36,13 +36,30 @@ pub struct CommitDetails {
 }
 
 impl CommitDetails {
-    pub fn new(project: Entity<Project>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subs = vec![cx.observe(&project, |this, project, cx| {
-            let oid = project.read(cx).selected_commit.clone();
-            if oid != this.oid {
-                this.load(oid, cx);
-            }
-        })];
+    pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subs = vec![
+            cx.observe(&project, |this, project, cx| {
+                let oid = project.read(cx).selected_commit.clone();
+                if oid != this.oid {
+                    this.load(oid, cx);
+                }
+            }),
+            // ↑ ↓ in one of this commit's diffs walk its files; switching a file to Diff gives the keys back here.
+            cx.subscribe_in(&project, window, |this, _, ev: &ProjectEvent, window, cx| {
+                let ProjectEvent::StepCommitFile { oid, path, delta } = ev else { return };
+                if this.detail.as_ref().is_none_or(|d| &d.oid != oid) {
+                    return;
+                }
+                this.selected = Some(path.clone());
+                if *delta == 0 {
+                    let focus = this.focus.clone();
+                    window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+                    cx.notify();
+                } else {
+                    this.step(*delta, window, cx);
+                }
+            }),
+        ];
         let oid = project.read(cx).selected_commit.clone();
         let mut this = Self { project, oid: None, detail: None, signature: None, error: None, loading: false, collapsed: HashSet::new(), selected: None, menu_path: None, seq: 0, focus: cx.focus_handle(), scroll: ScrollHandle::new(), _subs: subs };
         this.load(oid, cx);

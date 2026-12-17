@@ -945,6 +945,21 @@ impl Render for DiffView {
             .id("diff-view")
             .key_context("DiffView")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                // A commit's diff: ↑ ↓ walk the commit's files, as in its file list.
+                let delta = match ev.keystroke.key.as_str() {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return,
+                };
+                if ev.keystroke.modifiers.modified() || this.find.is_some() {
+                    return;
+                }
+                let (DiffSource::Commit { oid, path }, Some(project)) = (&this.source, &this.project) else { return };
+                let ev = ProjectEvent::StepCommitFile { oid: oid.clone(), path: path.clone(), delta };
+                project.update(cx, |_, cx| cx.emit(ev));
+                cx.stop_propagation();
+            }))
             .size_full()
             .flex()
             .flex_col()

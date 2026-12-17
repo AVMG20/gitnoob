@@ -46,6 +46,9 @@ pub enum ProjectEvent {
     Notify(Notice),
     /// The repository finished a refresh of `what`.
     Refreshed(Refresh),
+    /// ↑ ↓ in a commit's diff: the next / previous file of that commit (`delta` 0 = only give the
+    /// commit's file list the keys). The commit details panel listens.
+    StepCommitFile { oid: String, path: String, delta: isize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
