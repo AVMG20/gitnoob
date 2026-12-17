@@ -732,14 +732,21 @@ impl FileEditor {
 
     // --- change bars ------------------------------------------------------------------------
 
+    /// The bars in the gutter and the scrollbar: changes since HEAD, or what a commit changed in it.
     pub fn load_changes(&mut self, cx: &mut Context<Self>) {
-        let Source::Work { path } = self.source.clone() else { return };
         if self.readonly_reason.is_some() {
             return;
         }
+        let source = self.source.clone();
         self.changes_seq += 1;
         let seq = self.changes_seq;
-        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::diff::head_file_diff(s, &path).map(|d| changes_of(&d)));
+        let task = self.project.read(cx).call(cx, move |s| {
+            let diff = match &source {
+                Source::Work { path } => gitnoob_core::diff::head_file_diff(s, path),
+                Source::Commit { oid, path } => gitnoob_core::diff::commit_file_diff(s, oid, path),
+            };
+            diff.map(|d| changes_of(&d))
+        });
         cx.spawn(async move |this, cx| {
             let Ok(changes) = task.await else { return };
             this.update(cx, |this, cx| {
@@ -1332,7 +1339,7 @@ impl Render for FileEditor {
                                     this.cmd_press = Some((ev.position, std::time::Instant::now()));
                                 }
                             }))
-                            .child(Editor::new(&self.state).appearance(false).font_family(code_font(cx)).text_size(code_size(cx)).size_full()),
+                            .child(Editor::new(&self.state).readonly(self.save_state == SaveState::ReadOnly).appearance(false).font_family(code_font(cx)).text_size(code_size(cx)).size_full()),
                     )
                     .children(self.blame.clone().map(|b| div().absolute().top_0().bottom_0().left_0().w(px(blame_w)).child(b)))
                     .when_some(self.card.filter(|&i| i < self.changes.len()), |d, i| {
