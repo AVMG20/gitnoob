@@ -3,10 +3,13 @@
 //! Layout (Zed's agent panel / Delta threads in spirit): a header with the title, state and the
 //! actions, a row of tabs (Conversation · Files · Commits · Checks), and the tab's page. The
 //! conversation is one readable column of threads with a facts rail on the right; the files tab
-//! is a file rail next to one continuous diff (gpui-component's `Diff`) with threads, drafts and
-//! pending remarks drawn under their lines. Drawing lives in `review_conversation.rs`,
+//! is the changed-file list of a commit (on the right) next to one file at a time: its diff
+//! (gpui-component's `Diff`, with threads, drafts and pending remarks drawn under their lines) or,
+//! after Tab, its whole text at the review's head. Drawing lives in `review_conversation.rs`,
 //! `review_files.rs` and `review_dialogs.rs`; this file holds the state, the loading and every
 //! action. OWNER: core agent.
+use crate::changes_list::{self, Entry, Row};
+use crate::editor::{EditorEvent, FileEditor, Source};
 use crate::project::Project;
 use crate::review_model::{Folded, LineKey, Thread, Tone, check_look, fold_threads, merge_summary, when};
 use crate::review_store::{self, KeptDrafts};
@@ -26,7 +29,24 @@ use gpui_component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+actions!(review_view, [ReviewPrevFile, ReviewNextFile]);
+
+fn bind_keys(cx: &mut App) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // The file tab's keys first, so these come later and win where both match.
+        crate::file_tab::bind_keys(cx);
+        cx.bind_keys([
+            // ↑ ↓ in a review's diff walk its files, like a commit's.
+            KeyBinding::new("up", ReviewPrevFile, Some("ReviewFiles > Diff")),
+            KeyBinding::new("down", ReviewNextFile, Some("ReviewFiles > Diff")),
+            // Tab in the read-only file goes back to its diff instead of indenting.
+            KeyBinding::new("tab", crate::actions::SwitchFileMode, Some("ReviewFiles > read_only > Input")),
+        ]);
+    });
+}
 
 /// What the forge said the merge was refused for when the head moved since the page loaded.
 pub const HEAD_MOVED: &str = "New commits were pushed to this branch";
@@ -68,7 +88,7 @@ pub struct ReviewView {
     pub(crate) for_branch: bool,
     /// The branch has no review (only when `for_branch`).
     pub(crate) no_review: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) gitlab: bool,
     /// The forge account of the active profile.
     pub(crate) me: Option<String>,
@@ -91,6 +111,18 @@ pub struct ReviewView {
     pub(crate) filter: FileFilter,
     pub(crate) diff: Entity<DiffState>,
     pub(crate) split: bool,
+    /// Each file's parsed patch, by path. The diff holds only the selected one.
+    pub(crate) parsed: HashMap<String, DiffFile>,
+    /// The file the diff holds now.
+    shown_path: Option<String>,
+    /// Files open as their whole text at the head (File) instead of their diff. Kept for the
+    /// next files, like a commit's.
+    pub(crate) as_file: bool,
+    /// The selected file's read-only text in File mode.
+    file_editor: Option<(String, Entity<FileEditor>, Subscription)>,
+    /// Folders folded in the file list's tree.
+    pub(crate) rail_collapsed: HashSet<String>,
+    pub(crate) rail_scroll: ScrollHandle,
 
     /// The line an inline remark is being written on.
     pub(crate) draft: Option<LineKey>,
@@ -132,6 +164,7 @@ impl EventEmitter<ViewEvent> for ReviewView {}
 
 impl ReviewView {
     pub fn new(project: Entity<Project>, number: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
         let textarea = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder))
         };
@@ -193,6 +226,12 @@ impl ReviewView {
             filter: FileFilter::All,
             diff,
             split: false,
+            parsed: HashMap::new(),
+            shown_path: None,
+            as_file: false,
+            file_editor: None,
+            rail_collapsed: HashSet::new(),
+            rail_scroll: ScrollHandle::new(),
             draft: None,
             draft_input,
             pending: Vec::new(),
@@ -416,21 +455,29 @@ impl ReviewView {
     }
 
     pub(crate) fn set_files(&mut self, files: Vec<ReviewFileChange>, cx: &mut Context<Self>) {
-        let mut parsed: Vec<DiffFile> = Vec::new();
+        self.parsed.clear();
         for f in &files {
             match DiffFile::parse(&file_patch(f)) {
-                Ok(list) => parsed.extend(list),
+                Ok(list) => {
+                    if let Some(d) = list.into_iter().next() {
+                        self.parsed.insert(f.path.clone(), d);
+                    }
+                }
                 Err(e) => self.errors.push(format!("Could not read the diff of {}: {}", f.path, e.message())),
             }
         }
-        let viewed: Vec<String> = self.viewed.iter().cloned().collect();
-        self.diff.update(cx, |d, cx| {
-            d.set_files(parsed, cx);
-            for path in &viewed {
-                d.set_file_collapsed(path, true, cx);
-            }
-        });
         self.files = files;
+        // The head may have moved: everything shown is read again.
+        self.shown_path = None;
+        self.file_editor = None;
+        let keep = self.selected_path.clone().filter(|p| self.files.iter().any(|f| &f.path == p));
+        match keep.or_else(|| self.visible_files().into_iter().next()) {
+            Some(path) => self.show_file(path, cx),
+            None => {
+                self.selected_path = None;
+                self.diff.update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+            }
+        }
     }
 
     fn load_fixture(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -439,8 +486,18 @@ impl ReviewView {
         self.me = Some("arno".into());
         self.forge_key = "fixture".into();
         self.number = data.review.as_ref().map(|r| r.number).unwrap_or(1);
-        self.review = data.review;
-        self.detail = data.detail;
+        let (mut review, mut detail) = (data.review, data.detail);
+        // `GITNOOB_REVIEW_HEAD=<sha>`: a commit in the scratch repository stands in for the head.
+        if let Ok(head) = std::env::var("GITNOOB_REVIEW_HEAD") {
+            if let Some(r) = review.as_mut() {
+                r.head_sha = head.clone();
+            }
+            if let Some(d) = detail.as_mut() {
+                d.head_sha = head;
+            }
+        }
+        self.review = review;
+        self.detail = detail;
         self.set_comments(data.comments);
         self.set_files(data.files, cx);
         self.commits = data.commits;
@@ -587,10 +644,9 @@ impl ReviewView {
             i.set_value(held, window, cx);
             i.focus(window, cx);
         });
-        self.selected_path = Some(key.0.clone());
-        self.draft = Some(key);
-        self.tab = Tab::Files;
-        cx.notify();
+        self.draft = Some(key.clone());
+        self.as_file = false;
+        self.reveal_file(key.0, cx);
     }
 
     pub(crate) fn cancel_draft(&mut self, cx: &mut Context<Self>) {
@@ -858,7 +914,9 @@ impl ReviewView {
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab == Tab::Files && self.selected_path.is_none() {
-            self.selected_path = self.files.first().map(|f| f.path.clone());
+            if let Some(path) = self.visible_files().into_iter().next() {
+                self.show_file(path, cx);
+            }
         }
         cx.notify();
     }
@@ -881,6 +939,10 @@ impl ReviewView {
             cx.stop_propagation();
         } else if m.alt && (key == "left" || key == "right") {
             self.step_file(if key == "left" { -1 } else { 1 }, cx);
+            cx.stop_propagation();
+        } else if self.tab == Tab::Files && !m.modified() && (key == "up" || key == "down") {
+            // Reaches here only when no input took the key (a remark box, the file's text).
+            self.step_file(if key == "up" { -1 } else { 1 }, cx);
             cx.stop_propagation();
         } else if self.tab == Tab::Files && (m.platform || m.control) && key == "enter" && self.draft.is_none() {
             self.viewed_next(window, cx);
@@ -1104,7 +1166,11 @@ impl ReviewView {
                             .when(narrow, |el| el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label).build(window, cx)))
                             .when(count > 0, |el| el.child(count_badge(count, active, cx)))
                             .flex_none()
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // The page takes the keys (↑ ↓ and Tab in Files).
+                                window.focus(&this.focus, cx);
+                                this.select_tab(tab, cx);
+                            }))
                     })))
                     .child(
                         Button::new("rv-finish")
@@ -1293,6 +1359,10 @@ impl ReviewView {
     }
 }
 
+fn entry_of(f: &ReviewFileChange) -> Entry {
+    Entry { path: f.path.clone(), from: f.old_path.clone(), kind: f.status.clone(), additions: f.additions.max(0) as usize, deletions: f.deletions.max(0) as usize }
+}
+
 /// The patch the forge sent for one file, with the git headers `DiffFile::parse` wants.
 pub fn file_patch(f: &ReviewFileChange) -> String {
     if f.patch.starts_with("diff --git") {
@@ -1384,6 +1454,13 @@ impl Render for ReviewView {
             .key_context("ReviewView")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, _: &crate::actions::SwitchFileMode, window, cx| {
+                if !this.tab_switch(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReviewPrevFile, _, cx| this.step_file(-1, cx)))
+            .on_action(cx.listener(|this, _: &ReviewNextFile, _, cx| this.step_file(1, cx)))
             .relative()
             .size_full()
             .bg(c.bg)
@@ -1421,26 +1498,44 @@ impl ReviewView {
         let at = self.selected_path.as_ref().and_then(|p| list.iter().position(|f| f == p));
         let next = match at {
             Some(i) => (i as i32 + by).clamp(0, list.len() as i32 - 1) as usize,
+            None if by < 0 => list.len() - 1,
             None => 0,
         };
-        self.reveal_file(list[next].clone(), cx);
+        if at == Some(next) {
+            return;
+        }
+        self.show_file(list[next].clone(), cx);
     }
 
+    /// Shows a file from anywhere (a thread's location, the next unread): unfolds its folders and
+    /// drops a filter that hides it.
     pub(crate) fn reveal_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.tab = Tab::Files;
-        let collapsed = self.viewed.contains(&path);
-        self.diff.update(cx, |d, cx| {
-            if collapsed {
-                d.set_file_collapsed(&path, false, cx);
-            }
-            d.scroll_to_file(&path, cx);
-        });
+        self.rail_collapsed.retain(|folder| !path.starts_with(&format!("{folder}/")));
+        if !self.visible_files().contains(&path) {
+            self.filter = FileFilter::All;
+        }
+        self.show_file(path, cx);
+    }
+
+    /// Puts `path` in the diff (alone) and scrolls the list to it.
+    pub(crate) fn show_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.shown_path.as_ref() != Some(&path) {
+            let file: Vec<DiffFile> = self.parsed.get(&path).cloned().into_iter().collect();
+            self.diff.update(cx, |d, cx| d.set_files(file, cx));
+            self.shown_path = Some(path.clone());
+        }
+        let (_, rows) = self.rail_rows();
+        let entries = self.rail_entries();
+        if let Some(row) = rows.iter().position(|r| matches!(r, Row::File { entry, .. } if entries[*entry].path == path)) {
+            self.rail_scroll.scroll_to_item(row);
+        }
         self.selected_path = Some(path);
         cx.notify();
     }
 
-    /// The files the rail lists under the filter, in order.
-    pub(crate) fn visible_files(&self) -> Vec<String> {
+    /// The files the list shows under the filter, as entries for `changes_list`.
+    pub(crate) fn rail_entries(&self) -> Vec<Entry> {
         self.files
             .iter()
             .filter(|f| match self.filter {
@@ -1448,33 +1543,123 @@ impl ReviewView {
                 FileFilter::Unread => !self.viewed.contains(&f.path),
                 FileFilter::Open => self.folded.open_for(&f.path) > 0,
             })
-            .map(|f| f.path.clone())
+            .map(entry_of)
+            .collect()
+    }
+
+    pub(crate) fn rail_rows(&self) -> (Vec<Entry>, Vec<Row>) {
+        let entries = self.rail_entries();
+        let rows = changes_list::rows(&entries, changes_list::tree_mode(), &self.rail_collapsed);
+        (entries, rows)
+    }
+
+    /// The files the list shows, in the order it shows them (folded folders left out).
+    pub(crate) fn visible_files(&self) -> Vec<String> {
+        let (entries, rows) = self.rail_rows();
+        rows.iter()
+            .filter_map(|r| match r {
+                Row::File { entry, .. } => Some(entries[*entry].path.clone()),
+                _ => None,
+            })
             .collect()
     }
 
     pub(crate) fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let now = !self.viewed.contains(path);
-        if now {
+        if !self.viewed.remove(path) {
             self.viewed.insert(path.to_string());
-        } else {
-            self.viewed.remove(path);
         }
-        let p = path.to_string();
-        self.diff.update(cx, |d, cx| d.set_file_collapsed(&p, now, cx));
         cx.notify();
     }
 
     /// Marks the selected file read and goes to the first unread one after it.
     pub(crate) fn viewed_next(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.selected_path.clone().or_else(|| self.files.first().map(|f| f.path.clone())) else { return };
+        // Every file in list order, whatever the filter and the folded folders.
+        let all: Vec<Entry> = self.files.iter().map(entry_of).collect();
+        let order: Vec<String> = changes_list::rows(&all, changes_list::tree_mode(), &HashSet::new())
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::File { entry, .. } => Some(all[entry].path.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(path) = self.selected_path.clone().or_else(|| order.first().cloned()) else { return };
         if !self.viewed.contains(&path) {
             self.toggle_viewed(&path, cx);
         }
-        let at = self.files.iter().position(|f| f.path == path).unwrap_or(0);
-        let next = self.files.iter().skip(at + 1).chain(self.files.iter().take(at)).find(|f| !self.viewed.contains(&f.path)).map(|f| f.path.clone());
+        let at = order.iter().position(|p| *p == path).unwrap_or(0);
+        let next = order.iter().skip(at + 1).chain(order.iter().take(at)).find(|p| !self.viewed.contains(*p)).cloned();
         if let Some(next) = next {
             self.reveal_file(next, cx);
         }
+    }
+
+    /// Why a file has no File view, if it has none.
+    pub(crate) fn file_block(&self, path: &str) -> Option<&'static str> {
+        let f = self.files.iter().find(|f| f.path == path)?;
+        if f.status == "deleted" {
+            Some("Deleted in this review: there is no file at its head")
+        } else if f.binary || crate::editor_lang::is_image(path) {
+            Some("Not a text file: there is only the diff")
+        } else if self.shas().1.is_empty() {
+            Some("The forge did not say which commit this review is on")
+        } else {
+            None
+        }
+    }
+
+    /// The selected file shows its text (File) rather than its diff.
+    pub(crate) fn showing_file(&self) -> bool {
+        self.as_file && self.selected_path.as_deref().is_some_and(|p| self.file_block(p).is_none())
+    }
+
+    /// Tab: the selected file between Diff and File. False outside the Files tab.
+    pub(crate) fn tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tab != Tab::Files {
+            return false;
+        }
+        let Some(path) = self.selected_path.clone() else { return true };
+        let file = self.showing_file();
+        if file || self.file_block(&path).is_none() {
+            self.choose_mode(!file, window, cx);
+        }
+        true
+    }
+
+    /// Diff or File, picked by the user: the next files open the same way. The keys stay on the
+    /// page, so ↑ ↓ keep walking files and Tab switches back.
+    pub(crate) fn choose_mode(&mut self, file: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.as_file = file;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The read-only text of `path` at the review's head, made once per file.
+    pub(crate) fn file_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<FileEditor> {
+        if let Some((p, e, _)) = &self.file_editor {
+            if p == path {
+                return e.clone();
+            }
+        }
+        let number = if self.fixture { 0 } else { self.number };
+        let source = Source::Review { number, oid: self.shas().1, path: path.to_string() };
+        let project = self.project.clone();
+        let editor = cx.new(|cx| FileEditor::new(project, source, None, window, cx));
+        // The bars show what the review changed, from its patch (the head's parent may not be
+        // the base).
+        if let Some(f) = self.files.iter().find(|f| f.path == path) {
+            let changes = crate::editor::changes_of_patch(&f.patch);
+            editor.update(cx, |e, cx| e.set_given_changes(changes, cx));
+        }
+        let sub = cx.subscribe(&editor, |this, _, ev: &EditorEvent, cx| match ev {
+            EditorEvent::Open(item) => {
+                let item = item.clone();
+                this.project.update(cx, |p, cx| p.open(item, cx));
+            }
+            EditorEvent::Changed => cx.notify(),
+            EditorEvent::Edited => {}
+        });
+        self.file_editor = Some((path.to_string(), editor.clone(), sub));
+        editor
     }
 
     pub(crate) fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {

@@ -42,12 +42,15 @@ fn bind_keys(cx: &mut App) {
 pub enum Source {
     Work { path: String },
     Commit { oid: String, path: String },
+    /// A pull / merge request's file at its head: the local commit when it is here, else the
+    /// forge's copy (`number` 0 never asks the forge). Its bars come from the review's patch.
+    Review { number: i64, oid: String, path: String },
 }
 
 impl Source {
     pub fn path(&self) -> &str {
         match self {
-            Source::Work { path } | Source::Commit { path, .. } => path,
+            Source::Work { path } | Source::Commit { path, .. } | Source::Review { path, .. } => path,
         }
     }
 }
@@ -112,6 +115,8 @@ pub struct FileEditor {
     saving: bool,
     suppress_change: bool,
     pub changes: Vec<Change>,
+    /// Bars handed in by the owner (a review's patch) instead of read from git.
+    given_changes: Option<Vec<Change>>,
     bars: Option<GutterDecorationCollection>,
     ruler: Option<OverviewRulerDecorationCollection>,
     /// The open change card (index into `changes`).
@@ -156,7 +161,7 @@ impl FileEditor {
         bind_keys(cx);
         crate::editor_lang::init();
         let lang = crate::editor_lang::for_path(source.path());
-        let readonly = matches!(source, Source::Commit { .. });
+        let readonly = !matches!(source, Source::Work { .. });
         let state = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .language(lang)
@@ -204,6 +209,7 @@ impl FileEditor {
             saving: false,
             suppress_change: false,
             changes: Vec::new(),
+            given_changes: None,
             bars: None,
             ruler: None,
             card: None,
@@ -261,6 +267,7 @@ impl FileEditor {
             let read = match &source {
                 Source::Work { path } => gitnoob_core::edit::read_file(s, path),
                 Source::Commit { oid, path } => gitnoob_core::diff::file_text(s, path, Some(oid), false).map(|text| FileRead { text, readonly: Some("commit".into()), eol: "lf".into(), ..Default::default() }),
+                Source::Review { number, oid, path } => review_text(s, *number, oid, path).map(|text| FileRead { text, readonly: Some("commit".into()), eol: "lf".into(), ..Default::default() }),
             };
             Ok::<_, String>((read, ec))
         });
@@ -737,6 +744,12 @@ impl FileEditor {
         if self.readonly_reason.is_some() {
             return;
         }
+        if let Some(changes) = self.given_changes.clone() {
+            if self.loaded {
+                self.set_changes(changes, cx);
+            }
+            return;
+        }
         let source = self.source.clone();
         self.changes_seq += 1;
         let seq = self.changes_seq;
@@ -744,6 +757,7 @@ impl FileEditor {
             let diff = match &source {
                 Source::Work { path } => gitnoob_core::diff::head_file_diff(s, path),
                 Source::Commit { oid, path } => gitnoob_core::diff::commit_file_diff(s, oid, path),
+                Source::Review { .. } => return Ok(Vec::new()),
             };
             diff.map(|d| changes_of(&d))
         });
@@ -757,6 +771,12 @@ impl FileEditor {
             .ok();
         })
         .detach();
+    }
+
+    /// Bars from the owner rather than from git (a review's file, against its patch).
+    pub fn set_given_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.given_changes = Some(changes);
+        self.load_changes(cx);
     }
 
     fn set_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
@@ -1027,7 +1047,7 @@ impl FileEditor {
         }
         if on {
             let at = match &self.source {
-                Source::Commit { oid, .. } => Some(oid.clone()),
+                Source::Commit { oid, .. } | Source::Review { oid, .. } => Some(oid.clone()),
                 Source::Work { .. } => None,
             };
             let col = cx.new(|cx| BlameColumn::new(self.project.clone(), self.path().to_string(), at, self.state.clone(), window, cx));
@@ -1207,12 +1227,47 @@ fn detect_indent(text: &str) -> Option<TabSize> {
 
 /// The changes against HEAD as runs of new-side lines.
 pub fn changes_of(diff: &FileDiff) -> Vec<Change> {
+    let hunks: Vec<Vec<(char, &str, Option<u32>)>> = diff.hunks.iter().map(|h| h.lines.iter().map(|l| (l.origin, l.content.as_str(), l.new_lineno)).collect()).collect();
+    changes_of_lines(&hunks)
+}
+
+/// The same from a unified patch as a forge sends it (`@@` hunks, no git headers needed).
+pub fn changes_of_patch(patch: &str) -> Vec<Change> {
+    let mut hunks: Vec<Vec<(char, &str, Option<u32>)>> = Vec::new();
+    let mut new = 0u32;
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("@@") {
+            // "@@ -a,b +c,d @@": the new side starts at c.
+            new = rest.split_whitespace().find_map(|t| t.strip_prefix('+')).and_then(|t| t.split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(1);
+            hunks.push(Vec::new());
+            continue;
+        }
+        let Some(hunk) = hunks.last_mut() else { continue };
+        match line.chars().next() {
+            Some('+') => {
+                hunk.push(('+', &line[1..], Some(new)));
+                new += 1;
+            }
+            Some('-') => hunk.push(('-', &line[1..], None)),
+            Some('\\') => {}
+            Some(' ') | None => {
+                hunk.push((' ', line.get(1..).unwrap_or(""), Some(new)));
+                new += 1;
+            }
+            // A git header of a next file ends the hunks of this one.
+            Some(_) => break,
+        }
+    }
+    changes_of_lines(&hunks)
+}
+
+/// Runs of '+' / '-' lines (origin, text, new-side number) per hunk, as changes.
+fn changes_of_lines(hunks: &[Vec<(char, &str, Option<u32>)>]) -> Vec<Change> {
     let mut out = Vec::new();
-    for h in &diff.hunks {
+    for lines in hunks {
         let mut i = 0;
-        let lines = &h.lines;
         while i < lines.len() {
-            if !matches!(lines[i].origin, '+' | '-') {
+            if !matches!(lines[i].0, '+' | '-') {
                 i += 1;
                 continue;
             }
@@ -1220,19 +1275,19 @@ pub fn changes_of(diff: &FileDiff) -> Vec<Change> {
             let mut added = Vec::new();
             // The new-side line this block starts at: the next line with a new number.
             let mut start_new: Option<u32> = None;
-            while i < lines.len() && matches!(lines[i].origin, '+' | '-') {
-                match lines[i].origin {
-                    '-' => old.push(lines[i].content.trim_end_matches(['\n', '\r']).to_string()),
+            while i < lines.len() && matches!(lines[i].0, '+' | '-') {
+                match lines[i].0 {
+                    '-' => old.push(lines[i].1.trim_end_matches(['\n', '\r']).to_string()),
                     _ => {
-                        added.push(lines[i].new_lineno.unwrap_or(0));
-                        start_new = start_new.or(lines[i].new_lineno);
+                        added.push(lines[i].2.unwrap_or(0));
+                        start_new = start_new.or(lines[i].2);
                     }
                 }
                 i += 1;
             }
             let start = match start_new {
                 Some(n) => n as usize - 1,
-                None => lines.get(i).and_then(|l| l.new_lineno).map(|n| n as usize - 1).unwrap_or_else(|| lines.iter().filter_map(|l| l.new_lineno).max().unwrap_or(0) as usize),
+                None => lines.get(i).and_then(|l| l.2).map(|n| n as usize - 1).unwrap_or_else(|| lines.iter().filter_map(|l| l.2).max().unwrap_or(0) as usize),
             };
             let kind = if added.is_empty() {
                 ChangeKind::Deleted
@@ -1245,6 +1300,32 @@ pub fn changes_of(diff: &FileDiff) -> Vec<Change> {
         }
     }
     out
+}
+
+/// A review's file at its head: from the local commit, else from the forge.
+fn review_text(s: &gitnoob_core::state::AppState, number: i64, oid: &str, path: &str) -> Result<String, String> {
+    let local = if oid.is_empty() { Err(String::new()) } else { gitnoob_core::diff::file_text(s, path, Some(oid), false) };
+    match local {
+        Ok(text) => Ok(text),
+        Err(_) if number > 0 => gitnoob_core::commands::forge_review_file_text(s, number, path.to_string())
+            .map_err(|e| format!("The review's head commit is not in this repository, and the forge did not send the file: {e}")),
+        Err(_) => Err("The review's head commit is not in this repository. Fetch its branch to read the whole file.".into()),
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn bars_from_a_forge_patch() {
+        let patch = "@@ -1,5 +1,6 @@\n a\n-b\n+B\n+C\n c\n-d\n e\n@@ -20,2 +21,3 @@\n x\n+y\n z\n";
+        let ch = changes_of_patch(patch);
+        assert_eq!(ch.len(), 3);
+        assert_eq!((ch[0].start, ch[0].len, ch[0].kind), (1, 2, ChangeKind::Modified));
+        assert_eq!(ch[0].old, vec!["b".to_string()]);
+        assert_eq!((ch[1].start, ch[1].len, ch[1].kind), (4, 0, ChangeKind::Deleted));
+        assert_eq!((ch[2].start, ch[2].len, ch[2].kind), (21, 1, ChangeKind::Added));
+    }
 }
 
 impl Focusable for FileEditor {

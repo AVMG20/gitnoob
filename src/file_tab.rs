@@ -19,7 +19,7 @@ use crate::actions::{NextChangedFile, PrevChangedFile};
 
 actions!(file_tab, [ToggleMode, TabMode, StageThisFile, ToggleBlame]);
 
-fn bind_keys(cx: &mut App) {
+pub(crate) fn bind_keys(cx: &mut App) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         cx.bind_keys([
