@@ -57,6 +57,8 @@ pub struct UiState {
 #[serde(default)]
 pub struct GraphColumns {
     pub refs: f32,
+    /// The graph column's width cap (design px); 0 fits every lane. Lanes past it are cut off.
+    pub graph: f32,
     pub author: f32,
     pub date: f32,
     pub show_refs: bool,
@@ -66,7 +68,7 @@ pub struct GraphColumns {
 
 impl Default for GraphColumns {
     fn default() -> Self {
-        GraphColumns { refs: 150., author: 140., date: 96., show_refs: true, show_author: true, show_date: true }
+        GraphColumns { refs: 150., graph: 0., author: 140., date: 96., show_refs: true, show_author: true, show_date: true }
     }
 }
 

@@ -163,12 +163,62 @@ fn level_y(level: u8) -> f32 {
     level as f32 * ROW / 2.
 }
 
+/// The message column's least width (design px) before other columns give way.
+const MESSAGE_MIN: f32 = 240.;
+/// Lanes the graph keeps before the author and date columns go.
+const GRAPH_SOFT: usize = 8;
+/// Lanes the graph keeps at the very least.
+const GRAPH_HARD: usize = 3;
+
+fn lanes_w(lanes: usize) -> f32 {
+    lanes as f32 * LANE + 10.
+}
+
+/// Fits the saved columns into a pane `width` wide (design px) for a graph `full` wide with
+/// every lane. `graph` on the way out is the width to draw.
+fn fit_columns(saved: Columns, full: f32, width: f32) -> Columns {
+    let mut c = saved;
+    c.graph = if c.graph > 0. { c.graph.min(full) } else { full };
+    let need = |c: &Columns| {
+        let mut n = c.graph + 36. + MESSAGE_MIN + 8.;
+        if c.show_refs {
+            n += c.refs;
+        }
+        if c.show_author {
+            n += c.author;
+        }
+        if c.show_date {
+            n += c.date;
+        }
+        n
+    };
+    let shrink_graph = |c: &mut Columns, floor: f32| {
+        let over = need(c) - width;
+        if over > 0. {
+            c.graph = (c.graph - over).max(floor.min(c.graph));
+        }
+    };
+    shrink_graph(&mut c, lanes_w(GRAPH_SOFT));
+    if need(&c) > width {
+        c.show_author = false;
+    }
+    if need(&c) > width {
+        c.show_date = false;
+    }
+    if c.show_refs && need(&c) > width {
+        c.refs = (c.refs - (need(&c) - width)).max(90.);
+    }
+    shrink_graph(&mut c, lanes_w(GRAPH_HARD));
+    c
+}
+
 /// Column widths (design px) and visibility, kept in `ui-state.json`.
 type Columns = crate::shell_store::GraphColumns;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Col {
     Refs,
+    Graph,
     Author,
     Date,
 }
@@ -228,6 +278,8 @@ pub struct GraphView {
     /// The view's width in design px (zoom taken out), measured each frame: narrow panes drop
     /// the author, then the date column so the message keeps room.
     width: f32,
+    /// The UI zoom (rem / BASE_FONT), measured with `width`: the lanes are drawn in px.
+    zoom: f32,
     /// Marked commits (⌘-click / ⇧-click) for multi-commit actions.
     marks: Vec<String>,
     anchor: Option<usize>,
@@ -289,6 +341,7 @@ impl GraphView {
             signs: Default::default(),
             debug_name: cfg!(debug_assertions) && std::env::var("GITNOOB_NAME_BRANCH").is_ok(),
             width: 2000.,
+            zoom: 1.,
             debug_find: std::env::var("GITNOOB_FIND").ok().filter(|_| cfg!(debug_assertions)),
             _subs: subs,
         };
@@ -580,34 +633,13 @@ impl GraphView {
 
     // --- columns ----------------------------------------------------------------------------
 
-    /// The columns as drawn: the saved ones, minus author and date while the pane is too narrow
-    /// for them and a readable message (220px), and a narrower branch column at the very least.
+    /// The columns as drawn: the saved ones, fitted to the pane so the message keeps
+    /// `MESSAGE_MIN`. `graph` comes out as the graph column's drawn width (design px). A narrow
+    /// pane first cuts the graph down to `GRAPH_SOFT` lanes, then drops the author and the date,
+    /// narrows the branch column, and last cuts the graph to `GRAPH_HARD` lanes.
     fn view_cols(&self) -> Columns {
-        let mut c = self.cols;
-        let gw = self.layout.as_ref().map(|l| l.graph_width()).unwrap_or(60.);
-        let need = |c: &Columns| {
-            let mut n = gw + 36. + 220. + 8.;
-            if c.show_refs {
-                n += c.refs;
-            }
-            if c.show_author {
-                n += c.author;
-            }
-            if c.show_date {
-                n += c.date;
-            }
-            n
-        };
-        if need(&c) > self.width {
-            c.show_author = false;
-        }
-        if need(&c) > self.width {
-            c.show_date = false;
-        }
-        if c.show_refs && need(&c) > self.width {
-            c.refs = (c.refs - (need(&c) - self.width)).max(90.);
-        }
-        c
+        let full = self.layout.as_ref().map(|l| l.graph_width()).unwrap_or(60.) / self.zoom;
+        fit_columns(self.cols, full, self.width)
     }
 
     fn save_columns(&self, cx: &mut App) {
@@ -619,6 +651,8 @@ impl GraphView {
 
     fn start_resize(&mut self, col: Col, x: Pixels) {
         let start_w = match col {
+            // What is drawn, so the edge does not jump when the pane had already cut it down.
+            Col::Graph => self.view_cols().graph,
             Col::Refs => self.cols.refs,
             Col::Author => self.cols.author,
             Col::Date => self.cols.date,
@@ -629,13 +663,17 @@ impl GraphView {
     fn drag_resize(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let Some(r) = &self.resize else { return };
         let dx = f32::from(x - r.start_x);
+        let dx = dx / self.zoom;
         let (w, min, max) = match r.col {
+            Col::Graph => (r.start_w + dx, lanes_w(GRAPH_HARD), self.layout.as_ref().map(|l| l.graph_width()).unwrap_or(60.) / self.zoom),
             Col::Refs => (r.start_w + dx, 40., 420.),
             Col::Author => (r.start_w - dx, 60., 400.),
             Col::Date => (r.start_w - dx, 60., 240.),
         };
-        let w = w.clamp(min, max);
+        let w = w.clamp(min, max.max(min));
         match r.col {
+            // At the full width again: back to fitting every lane, also when more turn up.
+            Col::Graph => self.cols.graph = if w >= max - 1. { 0. } else { w },
             Col::Refs => self.cols.refs = w,
             Col::Author => self.cols.author = w,
             Col::Date => self.cols.date = w,
@@ -648,7 +686,6 @@ impl GraphView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = ui(cx);
         let cols = self.view_cols();
-        let gw = self.layout.as_ref().map(|l| l.graph_width()).unwrap_or(60.);
         let solo = self.project.read(cx).solo.clone();
         let marked = self.marks.len();
         let grip = |id: &'static str, col: Col, cx: &mut Context<Self>| {
@@ -666,6 +703,7 @@ impl GraphView {
                     if ev.click_count() == 2 {
                         let d = Columns::default();
                         match col {
+                            Col::Graph => this.cols.graph = d.graph,
                             Col::Refs => this.cols.refs = d.refs,
                             Col::Author => this.cols.author = d.author,
                             Col::Date => this.cols.date = d.date,
@@ -687,7 +725,7 @@ impl GraphView {
             .when(cols.show_refs, |d| {
                 d.child(div().relative().h_full().w(u(cols.refs)).flex_none().pl(u(12.)).flex().items_center().child(label("Branch / tag")).child(grip("grip-refs", Col::Refs, cx).right(px(-3.))))
             })
-            .child(div().h_full().w(px(gw)).flex_none().flex().items_center().pl(u(6.)).child(label("Graph")))
+            .child(div().relative().h_full().w(u(cols.graph)).flex_none().flex().items_center().pl(u(6.)).child(div().min_w_0().truncate().child(label("Graph"))).child(grip("grip-graph", Col::Graph, cx).right(px(-3.))))
             .child(
                 h_flex()
                     .flex_1()
@@ -763,6 +801,7 @@ impl GraphView {
                         crate::shell_menu::item(label).checked(on).on_click(move |_, _, cx| {
                             weak.update(cx, |this, cx| {
                                 match col {
+                                    Col::Graph => {}
                                     Col::Refs => this.cols.show_refs = !this.cols.show_refs,
                                     Col::Author => this.cols.show_author = !this.cols.show_author,
                                     Col::Date => this.cols.show_date = !this.cols.show_date,
@@ -785,6 +824,7 @@ impl GraphView {
                                 .update(cx, |this, cx| {
                                     let d = Columns::default();
                                     this.cols.refs = d.refs;
+                                    this.cols.graph = d.graph;
                                     this.cols.author = d.author;
                                     this.cols.date = d.date;
                                     cx.notify();
@@ -864,7 +904,6 @@ impl GraphView {
         let head_lane = layout.map(|l| l.head_lane).unwrap_or(0);
         let head_color = layout.map(|l| l.head_color).unwrap_or(0);
         let has_head = layout.is_some_and(|l| l.head_row.is_some());
-        let gw = layout.map(|l| l.graph_width()).unwrap_or(60.);
         let ring = if changes + conflicts > 0 { w.warning } else { c.placeholder };
         let line = lane_bright(head_color, cx);
         let bg = c.bg;
@@ -893,7 +932,7 @@ impl GraphView {
             }))
             .when(cols.show_refs, |d| d.child(div().w(u(cols.refs)).flex_none()))
             .child(
-                div().relative().h_full().w(px(gw)).flex_none().child(
+                div().relative().h_full().w(u(cols.graph)).flex_none().overflow_hidden().child(
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
@@ -931,8 +970,9 @@ impl GraphView {
         let row = &layout.page.rows[ri];
         let chips = layout.chips[ri].clone();
         let ghost = layout.ghost[ri].clone();
-        let gw = layout.graph_width();
         let cols = self.view_cols();
+        // The lanes cut off at the column's edge (px, as the lanes are drawn).
+        let edge = cols.graph * self.zoom;
         let is_head_commit = layout.head_row == Some(ri);
         let above_head = layout.head_row.is_some_and(|h| ri < h);
         let head_lane = layout.head_lane;
@@ -1082,7 +1122,7 @@ impl GraphView {
         let refs_cell: AnyElement = if let Some(n) = naming {
             let tint = with_alpha(color, 0.18);
             h_flex()
-                .w(u(cols.refs + gw))
+                .w(u(cols.refs + cols.graph))
                 .flex_none()
                 .h_full()
                 .pl(u(8.))
@@ -1151,7 +1191,22 @@ impl GraphView {
                     d.child(refs_cell)
                 } else {
                     d.when(cols.show_refs, |d| d.child(render_chips(&chips, ghost, row.color, &project, ix, cols.refs, cx)))
-                        .child(div().id(("lanes", ix)).relative().h_full().w(px(gw)).flex_none().child(lanes).child(node.into_any_element()).tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+                        .child(
+                            div()
+                                .id(("lanes", ix))
+                                .relative()
+                                .h_full()
+                                .w(u(cols.graph))
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(lanes)
+                                .child(node.into_any_element())
+                                // A node past the cut-off edge: a half dot on the edge in its colour,
+                                // so the row still shows it has a commit out there.
+                                .when(lane_x(lane) + 2. > edge, |d| {
+                                    d.child(div().absolute().left(px(edge - 4.)).top(px(ROW / 2. - 4.)).size(px(8.)).rounded_full().bg(color))
+                                })
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
                 }
             })
             .child(message)
@@ -1842,10 +1897,12 @@ impl Render for GraphView {
                 let weak = cx.entity().downgrade();
                 canvas(
                     move |bounds, window, cx| {
-                        let w = f32::from(bounds.size.width) / f32::from(window.rem_size()) * crate::theme::BASE_FONT;
+                        let zoom = f32::from(window.rem_size()) / crate::theme::BASE_FONT;
+                        let w = f32::from(bounds.size.width) / zoom;
                         weak.update(cx, |this, cx| {
-                            if (this.width - w).abs() > 2. {
+                            if (this.width - w).abs() > 2. || (this.zoom - zoom).abs() > 0.001 {
                                 this.width = w;
+                                this.zoom = zoom;
                                 cx.notify();
                             }
                         })
@@ -1886,4 +1943,47 @@ fn skeleton(cx: &App) -> impl IntoElement {
             .child(div().size(px(10.)).rounded_full().bg(c.elevated))
             .child(div().w(u(180. + (i * 37 % 160) as f32)).h(u(10.)).rounded(px(3.)).bg(c.elevated).opacity(0.6))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cols() -> Columns {
+        Columns::default()
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_wide_pane_keeps_every_column_and_lane() {
+        let c = fit_columns(cols(), lanes_w(28), 2400.);
+        assert_eq!(c.graph, lanes_w(28));
+        assert!(c.show_author && c.show_date && c.show_refs);
+        assert_eq!(c.refs, 150.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_laptop_pane_cuts_the_graph_before_the_author_goes() {
+        // 28 lanes in a 900px center: the graph gives way to 8 lanes, author and date stay.
+        let c = fit_columns(cols(), lanes_w(28), 900.);
+        assert!(c.show_author && c.show_date);
+        assert!(c.graph >= lanes_w(GRAPH_SOFT) && c.graph < lanes_w(28));
+        assert!(c.refs + c.graph + 36. + MESSAGE_MIN + 8. + c.author + c.date <= 900.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_narrow_pane_keeps_the_message_readable() {
+        let c = fit_columns(cols(), lanes_w(28), 400.);
+        assert!(!c.show_author && !c.show_date);
+        assert_eq!(c.refs, 90.);
+        assert_eq!(c.graph, lanes_w(GRAPH_HARD));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_saved_cap_holds_and_a_small_graph_is_left_alone() {
+        let saved = Columns { graph: 120., ..cols() };
+        assert_eq!(fit_columns(saved, lanes_w(28), 2400.).graph, 120.);
+        // Fewer lanes than the cap: drawn at their own width, never wider, never cut below it.
+        assert_eq!(fit_columns(saved, lanes_w(2), 2400.).graph, lanes_w(2));
+        assert_eq!(fit_columns(cols(), lanes_w(2), 500.).graph, lanes_w(2));
+    }
 }

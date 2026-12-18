@@ -25,9 +25,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-pub const SIDEBAR_MIN: f32 = 200.;
+/// The side panes go this narrow, for a laptop screen; ⌘\ and ⌘⌥\ hide them altogether.
+pub const SIDEBAR_MIN: f32 = 170.;
 pub const SIDEBAR_MAX: f32 = 600.;
-pub const RIGHT_MIN: f32 = 260.;
+pub const RIGHT_MIN: f32 = 230.;
 pub const RIGHT_MAX: f32 = 720.;
 /// The side panes give way to keep the center at least this wide.
 pub const CENTER_MIN: f32 = 400.;

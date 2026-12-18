@@ -1627,8 +1627,9 @@ impl Sidebar {
                 .bg(c.bg)
                 .text_size(u(12.5))
                 .child(Icon::new(Lucide("sparkles")).size(u(13.)).text_color(c.match_fg))
-                .child(div().flex_1().text_color(c.muted).child(format!("{n} branch{} look{} safe to delete", if n == 1 { "" } else { "es" }, if n == 1 { "s" } else { "" })))
-                .child(div().id("tidy-review").cursor_pointer().text_color(c.match_fg).hover(|s| s.underline()).child("Review").on_click(move |_, w, cx| crate::dialogs::tidy_dialog(&project, w, cx)))
+                // A narrow sidebar cuts the sentence, never the Review link.
+                .child(div().flex_1().min_w_0().truncate().text_color(c.muted).child(format!("{n} branch{} look{} safe to delete", if n == 1 { "" } else { "es" }, if n == 1 { "s" } else { "" })))
+                .child(div().id("tidy-review").flex_none().cursor_pointer().text_color(c.match_fg).hover(|s| s.underline()).child("Review").on_click(move |_, w, cx| crate::dialogs::tidy_dialog(&project, w, cx)))
                 .child(crate::shell_widgets::dismiss_button("tidy-x", cx).on_click(move |_, _, cx| {
                     let key = key.clone();
                     p2.update(cx, |p, cx| {
