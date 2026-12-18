@@ -570,8 +570,7 @@ impl FileTab {
     /// ⌘⌥↓ / ⌘⌥↑: the next or previous changed file (unstaged, not conflicted, then staged).
     pub fn walk(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(s) = self.project.read(cx).status.clone() else { return };
-        let mut order: Vec<(String, bool)> = s.unstaged.iter().filter(|e| !s.conflicted.contains(&e.path)).map(|e| (e.path.clone(), false)).collect();
-        order.extend(s.staged.iter().map(|e| (e.path.clone(), true)));
+        let order = crate::changes_list::walk_order(&s);
         if order.is_empty() {
             return;
         }
@@ -582,6 +581,19 @@ impl FileTab {
         };
         let (path, staged) = order[next].clone();
         cx.emit(FileTabEvent::Open(CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false }));
+    }
+
+    /// Plain ↑ ↓: the file before or after this one in the list beside it. The changes panel for a
+    /// working-tree file, the commit's file list for a commit's. The window decides when the arrows
+    /// are the tab's (`app.rs`); in File mode that is only while the caret is not in the editor.
+    pub fn arrow(&mut self, by: isize, cx: &mut Context<Self>) {
+        match &self.spec {
+            FileSpec::Work { .. } => self.walk(by, cx),
+            FileSpec::Commit { oid, path } => {
+                let ev = ProjectEvent::StepCommitFile { oid: oid.clone(), path: path.clone(), delta: by };
+                self.project.update(cx, |_, cx| cx.emit(ev));
+            }
+        }
     }
 
     fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

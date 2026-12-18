@@ -509,6 +509,14 @@ impl Center {
     }
 
     /// ⌘⌥↓ / ⌘⌥↑: the next / previous changed file, from the open diff or from the first one.
+    /// ↑ ↓ for the open file, when a file tab is in front. False when it is not, so the keys go on
+    /// to whatever has the focus (the graph, a list).
+    pub fn arrow(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let Some(TabView::File(v)) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.view) else { return false };
+        v.clone().update(cx, |v, cx| v.arrow(by, cx));
+        true
+    }
+
     pub fn walk_changed(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(TabView::File(v)) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.view) {
             if matches!(v.read(cx).spec(), FileSpec::Work { .. }) {
@@ -517,8 +525,7 @@ impl Center {
             }
         }
         let Some(s) = self.project.read(cx).status.clone() else { return };
-        let mut order: Vec<(String, bool)> = s.unstaged.iter().filter(|e| !s.conflicted.contains(&e.path)).map(|e| (e.path.clone(), false)).collect();
-        order.extend(s.staged.iter().map(|e| (e.path.clone(), true)));
+        let order = crate::changes_list::walk_order(&s);
         let pick = if by > 0 { order.first() } else { order.last() };
         if let Some((path, staged)) = pick.cloned() {
             self.open(CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false }, window, cx);

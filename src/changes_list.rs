@@ -89,6 +89,25 @@ pub fn rows(entries: &[Entry], tree: bool, collapsed: &std::collections::HashSet
     out
 }
 
+/// The working tree's changed files as the changes panel lists them, `(path, staged)`: Unstaged
+/// first, then Staged, each in its own row order (folders before files in tree mode, folded
+/// folders included). Conflicted files are left out: they open the resolver, not a diff.
+pub fn walk_order(s: &gitnoob_core::refs::WorkingStatus) -> Vec<(String, bool)> {
+    let tree = tree_mode();
+    let none = std::collections::HashSet::new();
+    let mut order = Vec::new();
+    for (list, staged) in [(&s.unstaged, false), (&s.staged, true)] {
+        let paths: Vec<&str> = list.iter().map(|e| e.path.as_str()).filter(|p| staged || !s.conflicted.iter().any(|c| c == p)).collect();
+        let entries: Vec<Entry> = paths.iter().map(|p| Entry { path: p.to_string(), from: None, kind: String::new(), additions: 0, deletions: 0 }).collect();
+        for row in rows(&entries, tree, &none) {
+            if let Row::File { entry, .. } = row {
+                order.push((entries[entry].path.clone(), staged));
+            }
+        }
+    }
+    order
+}
+
 /// "moved from src/old" (the folder only when the name is the same).
 pub fn moved_from(path: &str, from: &str) -> String {
     let (pd, pn) = path.rsplit_once('/').unwrap_or(("", path));
@@ -170,6 +189,23 @@ mod tests {
         let rows = rows(&entries, true, &Default::default());
         assert!(matches!(&rows[0], Row::Folder { name, .. } if name == "src/app"));
         assert_eq!(rows.len(), 4);
+    }
+    #[::core::prelude::v1::test]
+    fn arrows_walk_the_panel_in_its_own_order() {
+        use gitnoob_core::refs::{StatusEntry, WorkingStatus};
+        let entry = |p: &str| StatusEntry { path: p.into(), from: None, kind: "modified".into(), additions: 0, deletions: 0 };
+        let status = WorkingStatus {
+            unstaged: vec![entry("README.md"), entry("app/b.php"), entry("app/Models/a.php"), entry("clash.php")],
+            staged: vec![entry("z.php")],
+            conflicted: vec!["clash.php".into()],
+        };
+        let paths = |order: Vec<(String, bool)>| order.into_iter().map(|(p, st)| format!("{}{p}", if st { "+" } else { "" })).collect::<Vec<_>>();
+        // Tree mode lists folders before files, the way the panel draws them; a conflicted file
+        // opens the resolver, so it is not walked to.
+        set_tree_mode(true);
+        assert_eq!(paths(walk_order(&status)), ["app/Models/a.php", "app/b.php", "README.md", "+z.php"]);
+        set_tree_mode(false);
+        assert_eq!(paths(walk_order(&status)), ["README.md", "app/b.php", "app/Models/a.php", "+z.php"]);
     }
     #[::core::prelude::v1::test]
     fn moved() {

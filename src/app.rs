@@ -36,7 +36,39 @@ pub const CENTER_MIN: f32 = 400.;
 struct Shell(WeakEntity<GitnoobApp>);
 impl Global for Shell {}
 
+/// Contexts whose ↑ ↓ are their own even with a file open: anything being typed in (the editor's
+/// caret, a field), and anything open on top (a dialog, a menu, a picker).
+const ARROWS_TAKEN_BY: &[&str] = &[
+    "Input", "FileEditor", "NumberInput", "TimeField", "Dialog", "Sheet", "Popover", "PopupMenu", "Select", "Combobox", "Command", "List", "ColorPicker", "AppMenuBar", "UsagesPopup", "SettingsHost",
+];
+
+/// ↑ ↓ walk the changed files while a file tab is in front: always in Diff, and in File mode
+/// whenever the caret is not in the editor. Heard before any key binding, so the list that last had
+/// the focus (the Files tree, the sidebar, the changes panel) cannot keep them from the open file.
+fn arrows_walk_files(cx: &mut App) {
+    cx.intercept_keystrokes(|ev, window, cx| {
+        let by = match ev.keystroke.key.as_str() {
+            "up" => -1,
+            "down" => 1,
+            _ => return,
+        };
+        if ev.keystroke.modifiers.modified() || window.has_active_dialog(cx) {
+            return;
+        }
+        if ev.context_stack.iter().any(|c| ARROWS_TAKEN_BY.iter().any(|t| c.contains(t))) {
+            return;
+        }
+        let Some(shell) = shell(cx) else { return };
+        let Some(center) = shell.read(cx).active.and_then(|ix| shell.read(cx).tabs.get(ix)).map(|t| t.center.clone()) else { return };
+        if center.update(cx, |c, cx| c.arrow(by, cx)) {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
+}
+
 pub fn init(cx: &mut App) {
+    arrows_walk_files(cx);
     route::<Fetch>(cx, |this, _, cx| this.with_project(cx, |p, cx| ops::fetch(&p, None, cx)));
     route::<Pull>(cx, |this, _, cx| this.with_project(cx, |p, cx| ops::pull(&p, None, cx)));
     route::<Push>(cx, |this, w, cx| {

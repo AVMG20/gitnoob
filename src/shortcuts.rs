@@ -61,6 +61,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     sc!("work.stageall", "mod+shift+a", "Stage every change", DIFF, StageAll),
     sc!("work.unstageall", "mod+shift+u", "Unstage everything", DIFF, UnstageAll),
     sc!("work.discard", "mod+backspace", "Discard the open file's unstaged changes", DIFF),
+    sc!("work.move", "up/down", "Open the changed file before or after this one (in File mode, not while the caret is in the code)", DIFF),
     sc!("work.next", "mod+alt+ArrowDown", "Open the next changed file", DIFF, NextChangedFile),
     sc!("work.previous", "mod+alt+ArrowUp", "Open the previous changed file", DIFF, PrevChangedFile),
     sc!("diff.mode", "Tab", "Whole file, or only the lines that changed", DIFF),
