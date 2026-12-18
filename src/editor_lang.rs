@@ -124,6 +124,19 @@ pub fn highlight(language: &str, text: &str, range: Range<usize>, theme: &Highli
     styles
 }
 
+/// Highlights a piece of a file (a review diff's hunk) with every style it has, as the review's
+/// diff component wants them. A PHP piece without `<?php` gets one in front, like `highlight_lines`.
+pub fn highlight_piece(language: &str, text: &str, theme: &HighlightTheme) -> Vec<(Range<usize>, HighlightStyle)> {
+    let lead = if language == "php" && !text.contains("<?") { "<?php\n" } else { "" };
+    let full = format!("{lead}{text}");
+    highlight(language, &full, 0..full.len(), theme)
+        .into_iter()
+        .filter(|(r, s)| *s != HighlightStyle::default() && r.end > lead.len())
+        .map(|(r, s)| (r.start.max(lead.len()) - lead.len()..r.end - lead.len(), s))
+        .filter(|(r, _)| r.start < r.end)
+        .collect()
+}
+
 /// Highlights short lines lifted out of a file (a change card's old lines, usage snippets) as
 /// one snippet, and hands back each line's styles. Lines from the middle of a PHP file have no
 /// `<?php`, without which tree-sitter reads them as HTML text, so one is put in front.
@@ -405,5 +418,19 @@ mod tests {
         let first = colour_of("php", a, "$a", 0);
         assert_eq!(colour_of("php", b, "//", 0), Some(key("comment")));
         assert_eq!(colour_of("php", a, "$a", 0), first);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_php_hunk_from_mid_file_is_coloured_where_it_is() {
+        // A review hunk: no `<?php`, so without one in front it would all be HTML text.
+        let hunk = "    private const REQUIRED_FOR_COUNTRY = 'NL';\n    if (! $this->request->isPost()) {\n";
+        let styles = highlight_piece("php", hunk, &dark());
+        let at = |token: &str| {
+            let start = hunk.find(token).unwrap();
+            styles.iter().find(|(r, _)| r.start <= start && r.end > start).and_then(|(_, s)| s.color)
+        };
+        assert_eq!(at("$this"), Some(key("variable.special")));
+        assert_eq!(at("'NL'"), Some(key("string")));
+        assert!(styles.iter().all(|(r, _)| r.end <= hunk.len()));
     }
 }

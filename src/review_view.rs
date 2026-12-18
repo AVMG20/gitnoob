@@ -174,8 +174,20 @@ impl ReviewView {
         let body_input = textarea("Describe the change…", window, cx);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let diff = cx.new(|cx| DiffState::new(Vec::<DiffFile>::new(), cx).with_mode(DiffMode::Unified));
+        set_highlighter(&diff, cx);
 
         let mut subs = Vec::new();
+        // The highlighter hands out finished colours: a theme switch has to colour the diff again.
+        subs.push(cx.observe_global::<gpui_component::Theme>({
+            let diff = diff.clone();
+            let mut shown = cx.theme().highlight_theme.clone();
+            move |_, cx| {
+                if !std::sync::Arc::ptr_eq(&shown, &cx.theme().highlight_theme) {
+                    shown = cx.theme().highlight_theme.clone();
+                    set_highlighter(&diff, cx);
+                }
+            }
+        }));
         subs.push(cx.subscribe_in(&talk_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { secondary: true, .. } => this.post(window, cx),
             InputEvent::Change => this.keep_drafts(cx),
@@ -460,6 +472,8 @@ impl ReviewView {
             match DiffFile::parse(&file_patch(f)) {
                 Ok(list) => {
                     if let Some(d) = list.into_iter().next() {
+                        // The app's language names (a `.phtml` template is PHP), for `set_highlighter`.
+                        let d = d.with_language(crate::editor_lang::for_path(&f.path));
                         self.parsed.insert(f.path.clone(), d);
                     }
                 }
@@ -1361,6 +1375,14 @@ impl ReviewView {
 
 fn entry_of(f: &ReviewFileChange) -> Entry {
     Entry { path: f.path.clone(), from: f.old_path.clone(), kind: f.status.clone(), additions: f.additions.max(0) as usize, deletions: f.deletions.max(0) as usize }
+}
+
+/// Colours the review's diff with the app's own grammars, as the local diff view does. The diff
+/// component's own highlighter reads a PHP hunk from the middle of a file as HTML text (it has no
+/// `<?php`), so nothing in it got coloured.
+fn set_highlighter(diff: &Entity<DiffState>, cx: &mut App) {
+    let theme = cx.theme().highlight_theme.clone();
+    diff.update(cx, |d, cx| d.set_syntax_highlighter(move |language, text| crate::editor_lang::highlight_piece(language, text, &theme), cx));
 }
 
 /// The patch the forge sent for one file, with the git headers `DiffFile::parse` wants.

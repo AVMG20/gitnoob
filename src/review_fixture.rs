@@ -74,6 +74,16 @@ pub fn data() -> ReviewData {
         comment(5, "pieter", "Typo in the doc comment.", "2026-12-13T09:00:00Z", "diff", Some("src/drafts.rs"), Some(2), None, true),
     ];
     let files = vec![
+        // PHP from the middle of a file (no `<?php` in the hunk) still gets coloured.
+        ReviewFileChange {
+            path: "app/code/Shop/Kvk/Plugin/RequireKvkNumber.php".into(),
+            old_path: None,
+            status: "modified".into(),
+            additions: 6,
+            deletions: 1,
+            binary: false,
+            patch: "@@ -20,8 +20,13 @@ use Magento\\Framework\\UrlInterface;\n class RequireKvkNumber\n {\n+    private const REQUIRED_FOR_COUNTRY = 'NL';\n+\n     public function aroundExecute(ActionInterface $subject, callable $proceed)\n     {\n-        if (! $this->request->isPost() || trim((string) $this->request->getParam('kvk')) !== '') {\n+        if (! $this->request->isPost()\n+            || $this->request->getParam('country_id') !== self::REQUIRED_FOR_COUNTRY\n+            || trim((string) $this->request->getParam('kvk')) !== ''\n+        ) {\n             return $proceed();\n         }\n     }\n".into(),
+        },
         ReviewFileChange {
             path: "src/review.rs".into(),
             old_path: None,
