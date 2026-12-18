@@ -1340,6 +1340,20 @@ impl Sidebar {
             div().flex_1().min_w_0().truncate().text_color(color).child(shell_fuzzy::highlighted(text, positions, c.match_fg))
         };
 
+        // The whole name on hover: a long one is cut off, and in folder mode the row shows only
+        // the part after the last folder.
+        let full: Option<SharedString> = match (&row.key, &row.kind) {
+            (Key::Local(n) | Key::Remote(n) | Key::Tag(n), _) => Some(n.clone().into()),
+            (_, Kind::Review { .. } | Kind::Stash { .. } | Kind::Worktree { .. }) => Some(row.label.clone()),
+            _ => None,
+        };
+        let tipped = move |d: Div| -> AnyElement {
+            match full.clone() {
+                Some(tip) => d.id(("sb-name", ix)).tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)).into_any_element(),
+                None => d.into_any_element(),
+            }
+        };
+
         match &row.kind {
             Kind::Section { count, add } => {
                 let open = !self.query.is_empty() || !shell_store::get(cx).closed_sections.contains(match &row.key {
@@ -1408,7 +1422,7 @@ impl Sidebar {
                     } else {
                         Icon::new(Lucide("git-branch")).size(u(14.)).text_color(if *dim { c.placeholder } else { c.muted })
                     })
-                    .child(label(row.label.clone(), &row.positions, fg).when(*head, |d| d.font_weight(FontWeight::SEMIBOLD)))
+                    .child(tipped(label(row.label.clone(), &row.positions, fg).when(*head, |d| d.font_weight(FontWeight::SEMIBOLD))))
                     .when(*trunk, |el| el.child(div().id(("sb-trunk", ix)).child(Icon::new(Lucide("milestone")).size(u(13.)).text_color(c.placeholder)).tooltip(|w, cx| Tooltip::new("The main branch").build(w, cx))))
                     .when(gone.is_some(), |el| {
                         let g = gone.clone().unwrap_or_default();
@@ -1436,7 +1450,7 @@ impl Sidebar {
             Kind::Remote { trunk, dim, .. } => {
                 el = el
                     .child(Icon::new(Lucide("git-branch")).size(u(14.)).text_color(c.placeholder))
-                    .child(label(row.label.clone(), &row.positions, if *dim { c.placeholder } else { c.text }))
+                    .child(tipped(label(row.label.clone(), &row.positions, if *dim { c.placeholder } else { c.text })))
                     .when(*trunk, |el| el.child(Icon::new(Lucide("milestone")).size(u(13.)).text_color(c.placeholder)));
             }
             Kind::Review { draft, current, author, checks } => {
@@ -1450,7 +1464,7 @@ impl Sidebar {
                 };
                 el = el
                     .child(Icon::new(Lucide(if *draft { "git-pull-request-draft" } else { "git-pull-request" })).size(u(14.)).text_color(tint))
-                    .child(label(row.label.clone(), &[], if *draft { c.muted } else { c.text }))
+                    .child(tipped(label(row.label.clone(), &[], if *draft { c.muted } else { c.text })))
                     .when(*draft, |el| el.child(div().flex_none().text_size(u(11.5)).text_color(c.placeholder).child("draft")))
                     .when(!*draft, |el| el.child(div().flex_none().max_w(u(90.)).truncate().text_size(u(11.5)).text_color(c.placeholder).child(author.clone())));
             }
@@ -1468,7 +1482,7 @@ impl Sidebar {
             Kind::Tag { annotated, .. } => {
                 el = el
                     .child(Icon::new(Lucide("tag")).size(u(14.)).text_color(c.muted))
-                    .child(label(row.label.clone(), &row.positions, c.text))
+                    .child(tipped(label(row.label.clone(), &row.positions, c.text)))
                     .when(!annotated, |el| el.child(div().text_size(u(11.5)).text_color(c.placeholder).child("light")));
             }
             Kind::Stash { branch, when, files, .. } => {
@@ -1476,7 +1490,7 @@ impl Sidebar {
                 el = el
                     .when(picked, |el| el.bg(c.accent_soft))
                     .child(Icon::new(Lucide("archive")).size(u(14.)).text_color(c.muted))
-                    .child(label(row.label.clone(), &[], c.text))
+                    .child(tipped(label(row.label.clone(), &[], c.text)))
                     .child(div().flex_none().text_size(u(11.5)).text_color(c.placeholder).child(format!(
                         "{}{} · {}",
                         branch.as_ref().map(|b| format!("{b} · ")).unwrap_or_default(),
@@ -1487,7 +1501,7 @@ impl Sidebar {
             Kind::Worktree { current, branch, missing, .. } => {
                 el = el
                     .child(Icon::new(Lucide("folder-git-2")).size(u(14.)).text_color(if *current { c.accent } else { c.muted }))
-                    .child(label(row.label.clone(), &[], if *missing { c.muted } else { c.text }))
+                    .child(tipped(label(row.label.clone(), &[], if *missing { c.muted } else { c.text })))
                     .when(*missing, |el| el.child(div().flex_none().text_size(u(11.5)).text_color(c.warning).child("missing")))
                     .child(div().text_size(u(11.5)).text_color(c.placeholder).truncate().max_w(u(110.)).child(branch.clone().unwrap_or_else(|| "detached".into())));
             }
