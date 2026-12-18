@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "gitnoob"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "gitnoob-core"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "base64 0.22.1",
  "git2",
