@@ -296,7 +296,7 @@ pub fn request_push(project: &Entity<Project>, branch: String, set_upstream: boo
         let mut choices: Vec<(SharedString, bool, Rc<dyn Fn(&mut Window, &mut App)>)> =
             vec![("Push to recreate it".into(), false, Rc::new(move |w, cx| request_push(&pa, b1.clone(), false, true, w, cx)))];
         if let Some(trunk) = trunk.filter(|t| *t != branch) {
-            let label = if is_head { format!("Switch to {trunk} and delete {branch}") } else { format!("Delete {branch}") };
+            let label = if is_head { format!("Switch to {trunk} and delete it") } else { "Delete it here".to_string() };
             choices.insert(
                 0,
                 (label.into(), true, Rc::new(move |_, cx| {
@@ -349,7 +349,11 @@ pub fn request_push(project: &Entity<Project>, branch: String, set_upstream: boo
 pub fn push_branch(project: &Entity<Project>, branch: String, set_upstream: bool, cx: &mut App) {
     let p = project.read(cx);
     let local = p.refs.as_ref().and_then(|r| r.locals.iter().find(|b| b.name == branch).cloned());
-    let tracked = local.as_ref().and_then(|l| l.upstream.clone().or(l.gone.clone())).and_then(|u| u.split('/').next().map(str::to_string));
+    let tracked = local.as_ref().and_then(|l| l.upstream.clone().or(l.gone.clone())).and_then(|u| {
+        // The remote the upstream is on, not whatever comes before the first slash: a remote's
+        // name may have one, and an upstream can be a local branch (`main`, `feature/x`).
+        p.remotes.iter().filter(|r| u.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|r| r.len()).cloned()
+    });
     let weak = project.downgrade();
     let b = branch.clone();
     project.update(cx, |p, cx| {
@@ -662,10 +666,16 @@ pub fn sequence(project: &Entity<Project>, what: &'static str, cx: &mut App) {
                 _ => cmd::sequence_abort(s),
             },
             |p, res, cx| {
-                if let Ok(out) = res {
-                    let text = format!("{out:?}");
-                    let _ = text;
-                    p.notify(Notice::info("Done"), cx);
+                let Ok(out) = res else { return };
+                let said = first_line(out.message.trim()).to_string();
+                if let Some(first) = out.conflicts.first() {
+                    let n = out.conflicts.len();
+                    p.notify(Notice::warning(format!("Stopped again: {n} file{} to resolve", if n == 1 { "" } else { "s" })), cx);
+                    p.open(CenterItem::Conflict { path: first.clone() }, cx);
+                } else if out.finished {
+                    p.notify(Notice::success(if said.is_empty() { "Done".into() } else { said }), cx);
+                } else {
+                    p.notify(Notice::warning(if said.is_empty() { "Not finished yet".into() } else { said }), cx);
                 }
             },
             cx,
@@ -1031,10 +1041,13 @@ fn offer_branch_drop(
         }
         None => String::new(),
     };
+    let mut description = format!("{source} is {ahead} ahead and {behind} behind {target}.{trial}");
     let mut choices: Vec<(SharedString, bool, Rc<dyn Fn(&mut Window, &mut App)>)> = Vec::new();
     if behind > 0 {
+        // The direction goes in the text: two branch names do not fit on a button.
+        description.push_str(&format!("\n\nRebase replays {target} onto {source}."));
         let (p, s, t) = (project.clone(), source.clone(), target.clone());
-        choices.push((format!("Rebase {target} onto {source}").into(), true, Rc::new(move |_, cx| rebase_branch(&p, t.clone(), s.clone(), cx))));
+        choices.push(("Rebase".into(), true, Rc::new(move |_, cx| rebase_branch(&p, t.clone(), s.clone(), cx))));
     }
     if ff {
         let (p, s, t) = (project.clone(), source.clone(), target.clone());
@@ -1052,7 +1065,7 @@ fn offer_branch_drop(
         window,
         cx,
         format!("{source} → {target}"),
-        format!("{source} is {ahead} ahead and {behind} behind {target}.{trial}"),
+        description,
         choices,
     );
 }

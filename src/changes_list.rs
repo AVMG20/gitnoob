@@ -7,6 +7,9 @@ use gpui::*;
 use gpui_component::h_flex;
 use std::collections::BTreeMap;
 
+/// The height of a file or folder row.
+pub const ROW: Rems = u(30.);
+
 /// Path or tree, shared by every changed-file list for the session.
 static TREE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -140,7 +143,7 @@ pub fn file_row_content(e: &Entry, depth: usize, tree: bool, conflicted: bool, s
     };
     h_flex()
         .w_full()
-        .h(u(30.))
+        .h(ROW)
         .pl(u(10. + depth as f32 * 14.))
         .pr(u(8.))
         .gap(u(7.))
@@ -160,12 +163,12 @@ pub fn file_row_content(e: &Entry, depth: usize, tree: bool, conflicted: bool, s
         )
 }
 
-/// A folder row.
+/// A folder row, as high as a file row: the lists draw only the rows in view and count on it.
 pub fn folder_row_content(name: &str, depth: usize, files: usize, collapsed: bool, cx: &App) -> Div {
     let c = ui(cx);
     h_flex()
         .w_full()
-        .h(u(28.))
+        .h(ROW)
         .pl(u(8. + depth as f32 * 14.))
         .pr(u(8.))
         .gap(u(6.))

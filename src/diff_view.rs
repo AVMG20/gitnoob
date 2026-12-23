@@ -18,7 +18,6 @@ use gpui_component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_component::{ActiveTheme as _, h_flex};
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Side by side or unified, remembered for the session (new diffs open the way the last was left).
@@ -98,7 +97,9 @@ pub struct DiffView {
     hits: Vec<usize>,
     hit: usize,
     top_row: usize,
-    status_seen: Option<usize>,
+    /// The diff shown, as a hash of what the core gave and what it was asked for: a refresh that
+    /// brings the same one leaves the view (and the text selected in it) alone.
+    shown: Option<(DiffSource, u64)>,
     dark: bool,
     /// Scroll to this new-side line once loaded.
     pending_line: Option<u32>,
@@ -111,14 +112,10 @@ impl EventEmitter<DiffViewEvent> for DiffView {}
 impl DiffView {
     pub fn new(project: Entity<Project>, source: DiffSource, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_keys(cx);
-        let subs = vec![cx.subscribe_in(&project, window, |this, project, ev: &ProjectEvent, _, cx| {
+        let subs = vec![cx.subscribe_in(&project, window, |this, _, ev: &ProjectEvent, _, cx| {
             if let ProjectEvent::Refreshed(r) = ev {
                 if r.status && matches!(this.source, DiffSource::Work { .. }) {
-                    let ptr = project.read(cx).status.as_ref().map(|s| Arc::as_ptr(s) as usize);
-                    if ptr != this.status_seen {
-                        this.status_seen = ptr;
-                        this.load(cx);
-                    }
+                    this.load(cx);
                 }
             }
         })];
@@ -153,7 +150,7 @@ impl DiffView {
             hits: Vec::new(),
             hit: 0,
             top_row: 0,
-            status_seen: None,
+            shown: None,
             dark: cx.theme().is_dark(),
             pending_line: None,
             load_seq: 0,
@@ -194,6 +191,7 @@ impl DiffView {
         if self.source != source {
             self.source = source;
             self.picks.clear();
+            self.loading = true;
             self.load(cx);
         }
     }
@@ -222,13 +220,22 @@ impl DiffView {
 
     pub fn load(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
-        self.loading = true;
         self.load_seq += 1;
         let seq = self.load_seq;
         let source = self.source.clone();
-        let task = project.read(cx).call(cx, move |s| match &source {
-            DiffSource::Work { path, staged } => gitnoob_core::diff::working_file_diff(s, path, if *staged { Side::Staged } else { Side::Unstaged }),
-            DiffSource::Commit { oid, path } => gitnoob_core::diff::commit_file_diff(s, oid, path),
+        let shown = self.shown.as_ref().filter(|(s, _)| *s == source).map(|(_, h)| *h);
+        let task = project.read(cx).call(cx, move |s| {
+            use std::hash::{Hash, Hasher};
+            let diff = match &source {
+                DiffSource::Work { path, staged } => gitnoob_core::diff::working_file_diff(s, path, if *staged { Side::Staged } else { Side::Unstaged }),
+                DiffSource::Commit { oid, path } => gitnoob_core::diff::commit_file_diff(s, oid, path),
+            }?;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            diff.hash(&mut hasher);
+            let hash = hasher.finish();
+            // Pairing up the changed words of a few thousand lines is not for the UI thread.
+            let doc = (shown != Some(hash)).then(|| Doc::new(&diff, source.path()));
+            Ok((source, hash, doc))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -238,10 +245,16 @@ impl DiffView {
                 }
                 this.loading = false;
                 match result {
-                    Ok(diff) => {
+                    Ok((_, _, None)) => {
                         this.error = None;
-                        let path = this.source.path().to_string();
-                        this.set_doc(Doc::new(&diff, &path), cx);
+                        let empty = this.doc.as_ref().is_none_or(|d| d.is_empty() && !d.binary);
+                        cx.emit(DiffViewEvent::Loaded { empty });
+                        cx.notify();
+                    }
+                    Ok((source, hash, Some(doc))) => {
+                        this.error = None;
+                        this.shown = Some((source, hash));
+                        this.set_doc(doc, cx);
                     }
                     Err(e) => {
                         this.error = Some(e.into());
@@ -321,6 +334,9 @@ impl DiffView {
             }
             Some(l)
         };
+        // The hunk is named by its place in the diff on screen; its header says which one was meant
+        // when the file changed since.
+        let seen = doc.hunks[hunk].header.clone();
         let path = self.source.path().to_string();
         let label = match action {
             HunkAction::Stage => "Staging…",
@@ -328,7 +344,7 @@ impl DiffView {
             HunkAction::Discard => "Discarding…",
         };
         self.picks.retain(|(h, _)| *h != hunk);
-        project.update(cx, |p, cx| p.op(label, move |s| gitnoob_core::work::apply_hunk(s, &path, hunk, action, lines), |_, _, _| {}, cx));
+        project.update(cx, |p, cx| p.op_index(label, move |s| gitnoob_core::work::apply_hunk_seen(s, &path, hunk, &seen, action, lines), |_, _, _| {}, cx));
         cx.notify();
     }
 

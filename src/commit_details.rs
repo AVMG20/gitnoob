@@ -94,9 +94,42 @@ impl CommitDetails {
         }
         let (row, path) = files[next].clone();
         self.selected = Some(path.clone());
-        // The scroll area holds the header, a rule and the files' title before the rows.
-        self.scroll.scroll_to_item(row + 3);
+        self.scroll_to_row(row, window);
         self.open_file(path, false, window, cx);
+    }
+
+    /// How far down the rows start, and the height of one. The scroll area holds its scrollbar, the
+    /// header, a rule and the files' title before them.
+    fn rows_at(&self, window: &Window) -> (Pixels, Pixels) {
+        let top = self.scroll.bounds_for_item(3).map_or(px(0.), |title| title.bottom() - self.scroll.bounds().top());
+        (top, changes_list::ROW.to_pixels(window.rem_size()))
+    }
+
+    fn scroll_to_row(&self, row: usize, window: &Window) {
+        let (top, height) = self.rows_at(window);
+        let at = top + height * row as f32;
+        let mut offset = self.scroll.offset();
+        let view = self.scroll.bounds().size.height;
+        if at < -offset.y {
+            offset.y = -at;
+        } else if at + height > view - offset.y {
+            offset.y = view - at - height;
+        }
+        self.scroll.set_offset(offset);
+    }
+
+    /// The rows worth building: the ones in view and some around them. A merge that brings in a
+    /// folder of dependencies lists thousands.
+    fn rows_in_view(&self, count: usize, window: &Window) -> std::ops::Range<usize> {
+        const AROUND: usize = 30;
+        let (top, height) = self.rows_at(window);
+        let above = ((-self.scroll.offset().y - top) / height).max(0.) as usize;
+        // The height is not known before the first draw: enough for any screen.
+        let fit = ((self.scroll.bounds().size.height / height) as usize).max(100);
+        // Never past the end: folding a folder shortens the list under the scroll position.
+        let above = above.min(count.saturating_sub(fit));
+        let from = above.saturating_sub(AROUND);
+        from..(above + fit + AROUND).min(count)
     }
 
     fn open_file(&mut self, path: String, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -170,13 +203,15 @@ impl CommitDetails {
     fn load(&mut self, oid: Option<String>, cx: &mut Context<Self>) {
         self.oid = oid.clone();
         self.selected = None;
+        // Also when nothing is selected any more: a read still running is not for this.
+        self.seq += 1;
         let Some(oid) = oid else {
             self.detail = None;
+            self.loading = false;
             cx.notify();
             return;
         };
         self.loading = true;
-        self.seq += 1;
         let seq = self.seq;
         let verify = crate::state::config(cx).global.verify_signatures;
         let task = self.project.read(cx).call(cx, move |s| {
@@ -194,10 +229,15 @@ impl CommitDetails {
                 match r {
                     Ok((d, sig)) => {
                         this.detail = Some(d);
+                        this.scroll.set_offset(Point::default());
                         this.signature = sig;
                         this.error = None;
                     }
-                    Err(e) => this.error = Some(e),
+                    // Not the last commit's details under this one's name.
+                    Err(e) => {
+                        this.detail = None;
+                        this.error = Some(e);
+                    }
                 }
                 cx.notify();
             })
@@ -243,7 +283,7 @@ impl CommitDetails {
 }
 
 impl Render for CommitDetails {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = ui(cx);
         let w = work(cx);
         let Some(d) = self.detail.clone() else {
@@ -257,6 +297,8 @@ impl Render for CommitDetails {
         let entries: Vec<Entry> = d.files.iter().map(|f| Entry { path: f.path.clone(), from: f.old_path.clone(), kind: f.status.clone(), additions: f.additions, deletions: f.deletions }).collect();
         let tree = changes_list::tree_mode();
         let rows = changes_list::rows(&entries, tree, &self.collapsed);
+        let in_view = self.rows_in_view(rows.len(), window);
+        let (above, below) = (changes_list::ROW * in_view.start as f32, changes_list::ROW * (rows.len() - in_view.end) as f32);
         let adds: usize = d.files.iter().map(|f| f.additions).sum();
         let dels: usize = d.files.iter().map(|f| f.deletions).sum();
         let oid = d.oid.clone();
@@ -433,7 +475,8 @@ impl Render for CommitDetails {
                         ),
                 )
                 .when(entries.is_empty(), |el| el.child(div().px(u(14.)).text_size(u(12.5)).text_color(c.placeholder).child("No files in this commit.")))
-                .children(rows.into_iter().enumerate().map(|(ix, row)| match row {
+                .child(div().flex_none().h(above))
+                .children(rows.into_iter().enumerate().skip(in_view.start).take(in_view.len()).map(|(ix, row)| match row {
                     Row::Folder { path, name, depth, files, collapsed } => div()
                         .id(("cfolder", ix))
                         .cursor_pointer()
@@ -464,6 +507,7 @@ impl Render for CommitDetails {
                             .into_any_element()
                     }
                 }))
+                .child(div().flex_none().h(below))
                 .child(div().h(u(16.))),
             )
             .context_menu(move |menu, _, cx| {

@@ -26,7 +26,7 @@ pub mod palette {
 pub const BASE_FONT: f32 = 14.;
 
 /// A design size in px (at 100% zoom) as rems: scales with the zoom setting.
-pub fn u(px: f32) -> Rems {
+pub const fn u(px: f32) -> Rems {
     gpui::rems(px / BASE_FONT)
 }
 

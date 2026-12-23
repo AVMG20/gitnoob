@@ -827,6 +827,7 @@ impl GraphView {
                                     this.cols.graph = d.graph;
                                     this.cols.author = d.author;
                                     this.cols.date = d.date;
+                                    this.save_columns(cx);
                                     cx.notify();
                                 })
                                 .ok();
@@ -1554,7 +1555,7 @@ fn wip_menu(weak: WeakEntity<GraphView>, menu: PopupMenu, _window: &mut Window, 
     crate::shell_menu::menu(menu)
         .label("Uncommitted changes")
         .item(item("Stage everything").icon(IconName::Plus).on_click(move |_, _, cx| {
-            p1.update(cx, |p, cx| p.op("Staging…", |s| gitnoob_core::work::stage_all(s), |_, _, _| {}, cx));
+            p1.update(cx, |p, cx| p.op_index("Staging…", |s| gitnoob_core::work::stage_all(s), |_, _, _| {}, cx));
         }))
         .item(item("Stash everything").icon(icon("archive")).on_click(move |_, _, cx| ops::stash_push(&p2, None, cx)))
         .item(item("Absorb staged changes into their commits…").icon(icon("git-merge")).disabled(detached || !staged).on_click(move |_, window, cx| crate::rewrite_dialogs::open(&p4, Rewrite::Absorb, window, cx)))

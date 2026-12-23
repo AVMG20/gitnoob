@@ -552,7 +552,7 @@ impl FileTab {
 
     fn run(&self, label: &'static str, f: impl FnOnce(&gitnoob_core::state::AppState, String) -> Result<String, String> + Send + 'static, cx: &mut App) {
         let path = self.path().to_string();
-        self.project.update(cx, |p, cx| p.op(label, move |s| f(s, path), |_, _, _| {}, cx));
+        self.project.update(cx, |p, cx| p.op_index(label, move |s| f(s, path), |_, _, _| {}, cx));
     }
 
     fn stage_toggle(&mut self, cx: &mut Context<Self>) {
@@ -580,7 +580,9 @@ impl FileTab {
             None => order.len() - 1,
         };
         let (path, staged) = order[next].clone();
-        cx.emit(FileTabEvent::Open(CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false }));
+        // Through the project, so the changes panel moves its highlight along.
+        let item = CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false };
+        self.project.update(cx, |p, cx| p.open(item, cx));
     }
 
     /// Plain ↑ ↓: the file before or after this one in the list beside it. The changes panel for a

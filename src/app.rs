@@ -171,8 +171,8 @@ pub fn init(cx: &mut App) {
     route::<GoBack>(cx, |this, w, cx| this.with_center(cx, |c, cx| c.go_back(w, cx)));
     route::<GoForward>(cx, |this, w, cx| this.with_center(cx, |c, cx| c.go_forward(w, cx)));
     route::<SwitchFileMode>(cx, |this, w, cx| this.with_center(cx, |c, cx| c.switch_file_mode(w, cx)));
-    route::<NextChangedFile>(cx, |this, w, cx| this.with_center(cx, |c, cx| c.walk_changed(1, w, cx)));
-    route::<PrevChangedFile>(cx, |this, w, cx| this.with_center(cx, |c, cx| c.walk_changed(-1, w, cx)));
+    route::<NextChangedFile>(cx, |this, _, cx| this.with_center(cx, |c, cx| c.walk_changed(1, cx)));
+    route::<PrevChangedFile>(cx, |this, _, cx| this.with_center(cx, |c, cx| c.walk_changed(-1, cx)));
     // Commit-box shortcuts pressed outside the panel: the panel comes up and handles them.
     route::<FocusCommitMessage>(cx, |this, w, cx| {
         if let Some(r) = this.show_right(cx) {
@@ -692,6 +692,7 @@ impl GitnoobApp {
                         if let Some(o) = old {
                             let tab = this.tabs.remove(ix);
                             let o = if ix < o { o - 1 } else { o };
+                            this.tabs[o].center.update(cx, |c, cx| c.flush_all(cx));
                             this.tabs[o] = tab;
                             ix = o;
                         }
@@ -749,10 +750,37 @@ impl GitnoobApp {
         self.activate(if next == 0 { None } else { Some(next as usize - 1) }, window, cx);
     }
 
+    /// Closes a project tab. Edits typed a moment ago are written first; ones that could not be
+    /// are asked about.
     pub fn close_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let stuck = tab.center.read(cx).stuck_paths(cx);
+        if stuck.is_empty() {
+            self.close_project_now(ix, window, cx);
+            return;
+        }
+        let project = tab.project.clone();
+        let detail = format!("These edits in {} could not be written to disk:\n{}", project.read(cx).name, stuck.join("\n"));
+        let answer = window.prompt(PromptLevel::Warning, "Close without saving?", Some(&detail), &["Close", "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(ix) = this.tabs.iter().position(|t| t.project == project) {
+                        this.close_project_now(ix, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn close_project_now(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
         }
+        // The editor saves a moment after the last key; its tab goes before that.
+        self.tabs[ix].center.update(cx, |c, cx| c.flush_all(cx));
         let path = self.tabs[ix].project.read(cx).root.to_string_lossy().into_owned();
         let _ = state::guard(|| cmd::project_close(&state::core(cx), path));
         state::reload_config(cx);
@@ -803,6 +831,9 @@ impl GitnoobApp {
         match res {
             Ok(_) => {
                 state::reload_config(cx);
+                for t in &self.tabs {
+                    t.center.update(cx, |c, cx| c.flush_all(cx));
+                }
                 self.tabs.clear();
                 self.active = None;
                 self.restore_tabs(window, cx);

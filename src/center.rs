@@ -270,7 +270,8 @@ impl Center {
                 FileTabEvent::StagedAway { next } => {
                     let Some(i) = this.find(&key) else { return };
                     if this.tabs[i].preview && this.active == Some(i) {
-                        this.open(CenterItem::WorkFile { path: next.clone(), diff: true, staged: false, line: None, keep: false }, window, cx);
+                        let item = CenterItem::WorkFile { path: next.clone(), diff: true, staged: false, line: None, keep: false };
+                        this.project.update(cx, |p, cx| p.open(item, cx));
                     } else if let TabView::File(v) = &this.tabs[i].view {
                         v.update(cx, |v, cx| v.follow_staged(cx));
                     }
@@ -478,6 +479,17 @@ impl Center {
         self.tabs.iter().any(|t| matches!(&t.view, TabView::File(v) if v.read(cx).is_saving(cx)))
     }
 
+    /// Files whose last save failed or met a change on disk: closing loses those edits.
+    pub fn stuck_paths(&self, cx: &App) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter_map(|t| match &t.view {
+                TabView::File(v) if v.read(cx).unsafe_to_close_cx(cx) => Some(v.read(cx).path().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Files whose edits could not be written (failed, or changed on disk meanwhile).
     pub fn unsaved_paths(&self, cx: &App) -> Vec<String> {
         self.tabs
@@ -517,7 +529,7 @@ impl Center {
         true
     }
 
-    pub fn walk_changed(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn walk_changed(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(TabView::File(v)) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.view) {
             if matches!(v.read(cx).spec(), FileSpec::Work { .. }) {
                 v.update(cx, |v, cx| v.walk(by, cx));
@@ -528,7 +540,9 @@ impl Center {
         let order = crate::changes_list::walk_order(&s);
         let pick = if by > 0 { order.first() } else { order.last() };
         if let Some((path, staged)) = pick.cloned() {
-            self.open(CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false }, window, cx);
+            // Through the project, so the changes panel moves its highlight along.
+            let item = CenterItem::WorkFile { path, diff: true, staged, line: None, keep: false };
+            self.project.update(cx, |p, cx| p.open(item, cx));
         }
     }
 

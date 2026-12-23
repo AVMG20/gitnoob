@@ -237,17 +237,20 @@ fn highlight_hunk(h: &Hunk, language: &str, theme: &HighlightTheme) -> Vec<Vec<(
             continue;
         }
         let styles = crate::editor_lang::highlight(language, &text, 0..text.len(), theme);
+        // Both run from the top of the text down: each line starts looking where the one before it
+        // stopped. Starting over for every line took seconds on a new file of ten thousand.
+        let mut from = 0;
         for (i, span) in spans {
+            while styles.get(from).is_some_and(|(r, _)| r.end <= span.start) {
+                from += 1;
+            }
             let line_kind = h.lines[i].kind;
             // Context lines are taken from the new side only.
             if line_kind == Kind::Context && !side_new {
                 continue;
             }
             let mut v = Vec::new();
-            for (r, s) in &styles {
-                if r.end <= span.start || r.start >= span.end {
-                    continue;
-                }
+            for (r, s) in styles[from..].iter().take_while(|(r, _)| r.start < span.end) {
                 let a = r.start.max(span.start) - span.start;
                 let b = r.end.min(span.end) - span.start;
                 if a < b && *s != HighlightStyle::default() {
@@ -378,6 +381,18 @@ mod tests {
         assert_eq!(a.len(), 1);
         assert_eq!(&"let total = price * 2;"[a[0].clone()], "2");
         assert_eq!(&"let total = price * 3;"[b[0].clone()], "3");
+    }
+    /// Every line of a long hunk gets its own colours, in order, both sides.
+    #[::core::prelude::v1::test]
+    fn a_long_hunk_is_coloured_to_the_end() {
+        let theme = HighlightTheme::default_dark();
+        let line = |kind, n: usize| Line { kind, old: None, new: None, text: format!("    let name_{n} = \"text\"; // note"), words: Vec::new() };
+        let lines = (0..3000).map(|n| line(if n % 3 == 0 { Kind::Removed } else if n % 3 == 1 { Kind::Added } else { Kind::Context }, n)).collect();
+        let styles = highlight_hunk(&Hunk { header: String::new(), lines }, "rust", &theme);
+        assert!(!styles[0].is_empty());
+        for (n, s) in styles.iter().enumerate() {
+            assert!(s.iter().any(|(r, _)| r.start == 4 && r.end == 7), "`let` of line {n}: {s:?}");
+        }
     }
     #[::core::prelude::v1::test]
     fn tabs_expand() {

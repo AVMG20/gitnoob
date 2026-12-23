@@ -153,7 +153,7 @@ pub fn choose(
         let c = ui(cx);
         let choices = choices.clone();
         dialog
-            .w(px(480.))
+            .w(px(560.))
             .title(title.clone())
             .child(
                 v_flex()
@@ -161,6 +161,7 @@ pub fn choose(
                     .child(div().text_size(u(14.)).text_color(c.muted).whitespace_normal().child(description.clone()))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .justify_end()
                             .gap(u(8.))
                             .child(Button::new("choose-cancel").label("Cancel").outline().on_click(|_, w, cx| w.close_dialog(cx)))

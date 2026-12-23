@@ -62,7 +62,19 @@ pub struct Refresh {
 impl Refresh {
     pub const ALL: Refresh = Refresh { info: true, refs: true, status: true, graph: true };
     pub const STATUS: Refresh = Refresh { info: false, refs: false, status: true, graph: false };
+
+    /// What covers both.
+    fn and(self, o: Refresh) -> Refresh {
+        Refresh { info: self.info || o.info, refs: self.refs || o.refs, status: self.status || o.status, graph: self.graph || o.graph }
+    }
 }
+
+/// Refreshes of one project reading at the same time. A second one may start next to a slow one,
+/// so a stage shows up while the history is still being read; anything after that waits and is
+/// folded into one, instead of every file a build writes piling up another read.
+const READING_AT_ONCE: usize = 2;
+
+type QueuedOp = Box<dyn FnOnce(&mut Project, &mut Context<Project>)>;
 
 pub struct Project {
     /// The work tree root (canonical, as `discover_workdir` gives it).
@@ -117,6 +129,13 @@ pub struct Project {
     /// (info, refs, status, graph) is only replaced by a newer read than the one shown.
     refresh_seq: u64,
     applied: [u64; 4],
+    /// Refreshes reading now, and what is read once one of them is done.
+    reading: usize,
+    waiting: Option<Refresh>,
+    /// Operations that write the index run one after the other, in the order they were asked
+    /// for: git refuses the second of two (`index.lock`), and two quick clicks on Stage are two.
+    index_busy: bool,
+    index_queue: std::collections::VecDeque<QueuedOp>,
     extras_seq: u64,
     extras_applied: u64,
     more_applied: u64,
@@ -201,6 +220,10 @@ impl Project {
             error: None,
             refresh_seq: 0,
             applied: [0; 4],
+            reading: 0,
+            waiting: None,
+            index_busy: false,
+            index_queue: Default::default(),
             extras_seq: 0,
             extras_applied: 0,
             more_applied: 0,
@@ -271,20 +294,32 @@ impl Project {
 
     /// Reloads what `what` names and notifies observers.
     pub fn refresh(&mut self, what: Refresh, cx: &mut Context<Self>) {
+        if self.reading >= READING_AT_ONCE {
+            self.waiting = Some(self.waiting.map_or(what, |w| w.and(what)));
+            return;
+        }
+        self.reading += 1;
         let limit = self.graph_limit;
         let solo = self.solo.clone();
         self.refresh_seq += 1;
         let seq = self.refresh_seq;
         let task = self.call(cx, move |s| {
             let info = if what.info { Some(gitnoob_core::refs::describe(s)?) } else { None };
-            let refs = if what.refs { gitnoob_core::refs::tree(s).ok() } else { None };
-            let status = if what.status { gitnoob_core::refs::status_counted(s).ok() } else { None };
-            let graph = if what.graph { gitnoob_core::graph::soloed(s, limit, &solo).ok() } else { None };
-            Ok((info, refs, status, graph))
+            // Side by side: the window waits for the slowest instead of for all of them in turn.
+            // A panic in one is passed on, and `call` turns it into the error it always was.
+            std::thread::scope(|scope| {
+                let refs = what.refs.then(|| scope.spawn(|| gitnoob_core::refs::tree(s).ok()));
+                let graph = what.graph.then(|| scope.spawn(|| gitnoob_core::graph::soloed(s, limit, &solo).ok()));
+                let status = if what.status { gitnoob_core::refs::status_counted(s).ok() } else { None };
+                let refs = refs.and_then(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+                let graph = graph.and_then(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+                Ok((info, refs, status, graph))
+            })
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                this.reading -= 1;
                 match result {
                     Ok((info, refs, status, graph)) => {
                         this.error = None;
@@ -321,6 +356,9 @@ impl Project {
                 }
                 cx.emit(ProjectEvent::Refreshed(what));
                 cx.notify();
+                if let Some(next) = this.waiting.take() {
+                    this.refresh(next, cx);
+                }
             })
             .ok();
         })
@@ -521,6 +559,77 @@ impl Project {
         let label: SharedString = label.into();
         self.busy.push(label.clone());
         cx.notify();
+        self.run_op(label, f, done, Refresh::ALL, cx);
+    }
+
+    /// Like `op`, for one that only moves changes between the work tree and the index (stage,
+    /// unstage, discard): no branch and no commit changes, so only the status is read again.
+    pub fn op_index<T: Send + 'static>(
+        &mut self,
+        label: impl Into<SharedString>,
+        f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Project, Result<T, String>, &mut Context<Project>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_op(label.into(), f, done, Refresh::STATUS, cx);
+    }
+
+    /// Like `op`, for a commit: it takes its turn behind the stages asked for before it.
+    pub fn op_commit<T: Send + 'static>(
+        &mut self,
+        label: impl Into<SharedString>,
+        f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Project, Result<T, String>, &mut Context<Project>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_op(label.into(), f, done, Refresh::ALL, cx);
+    }
+
+    fn queue_op<T: Send + 'static>(
+        &mut self,
+        label: SharedString,
+        f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Project, Result<T, String>, &mut Context<Project>) + 'static,
+        after: Refresh,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy.push(label.clone());
+        cx.notify();
+        self.index_queue.push_back(Box::new(move |this, cx| {
+            this.run_op(
+                label,
+                f,
+                move |this, res, cx| {
+                    this.index_busy = false;
+                    done(this, res, cx);
+                    this.next_index_op(cx);
+                },
+                after,
+                cx,
+            )
+        }));
+        self.next_index_op(cx);
+    }
+
+    fn next_index_op(&mut self, cx: &mut Context<Self>) {
+        if self.index_busy {
+            return;
+        }
+        if let Some(run) = self.index_queue.pop_front() {
+            self.index_busy = true;
+            run(self, cx);
+        }
+    }
+
+    /// Runs an operation whose label is in `busy` already.
+    fn run_op<T: Send + 'static>(
+        &mut self,
+        label: SharedString,
+        f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Project, Result<T, String>, &mut Context<Project>) + 'static,
+        after: Refresh,
+        cx: &mut Context<Self>,
+    ) {
         let task = self.call(cx, f);
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -533,7 +642,7 @@ impl Project {
                     cx.emit(ProjectEvent::Notify(Notice::error(format!("{title} failed"), e.clone())));
                 }
                 done(this, result, cx);
-                this.refresh(Refresh::ALL, cx);
+                this.refresh(after, cx);
             })
             .ok();
         })

@@ -725,7 +725,7 @@ impl FileTree {
             if !ignored && git_targets.len() == 1 {
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                 let ext = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, e)| format!("*.{e}"));
-                let pattern = if dir { format!("/{path}/") } else { format!("/{path}") };
+                let pattern = gitnoob_core::refs::ignore_rule(&path, dir);
                 let (pj1, pj2, pat1, pat2) = (project.clone(), project.clone(), pattern.clone(), pattern.clone());
                 sm = sm
                     .separator()

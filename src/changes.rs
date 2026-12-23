@@ -8,6 +8,7 @@ use crate::project::{Project, ProjectEvent};
 use crate::theme::{u, ui};
 use crate::views::CenterItem;
 use gitnoob_core::guard::Finding;
+use gitnoob_core::refs::WorkingStatus;
 use gitnoob_core::work::HookStop;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -18,6 +19,9 @@ use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Disableable as _, IconName, Sizable as _, h_flex, tooltip::Tooltip, v_flex};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::actions::{CommitAndPush, GenerateCommitMessage, StageAll, ToggleAmend, UnstageAll};
 
@@ -69,10 +73,34 @@ enum Stop {
     Hook { stop: HookStop, output: String, push: bool },
 }
 
+/// What a right-click in the lists was on.
+#[derive(Clone)]
+struct MenuTarget {
+    paths: Vec<String>,
+    staged: bool,
+    /// The folder, for a click on a folder row (`paths` is what changed in it).
+    folder: Option<String>,
+}
+
+/// One list worked out into rows, kept until the status or the way it is shown changes: the panel
+/// draws again for every letter typed in the commit box.
+struct ListRows {
+    status: Arc<WorkingStatus>,
+    tree: bool,
+    folds: usize,
+    entries: Rc<Vec<Entry>>,
+    rows: Rc<Vec<Row>>,
+}
+
 pub struct WorkingChanges {
     project: Entity<Project>,
     /// Scroll positions of the unstaged and staged lists (for their scrollbars).
-    list_scroll: [ScrollHandle; 2],
+    list_scroll: [UniformListScrollHandle; 2],
+    list_rows: [Option<ListRows>; 2],
+    /// Counts the folds and unfolds, for `list_rows`.
+    folds: usize,
+    /// The highlight moved to another file: its row scrolls into view on the next draw.
+    follow: bool,
     /// Set by the shell while the activity log takes room under the panel.
     pub short_panel: bool,
     focus: FocusHandle,
@@ -91,7 +119,7 @@ pub struct WorkingChanges {
     stop: Option<Stop>,
     collapsed: HashSet<String>,
     selected: Option<(String, bool)>,
-    menu_target: Option<(Vec<String>, bool, bool)>,
+    menu_target: Option<MenuTarget>,
     /// Which list the last right-click was in (the menu of its empty space).
     menu_list_staged: bool,
     suppress: bool,
@@ -171,12 +199,19 @@ impl WorkingChanges {
                 InputEvent::PressEnter { secondary: true, shift } => this.commit(*shift, window, cx),
                 _ => {}
             }),
-            cx.subscribe(&project, |this, _, ev: &ProjectEvent, cx| {
-                if let ProjectEvent::Refreshed(r) = ev {
-                    if r.info {
-                        this.check_ai(cx);
-                    }
+            cx.subscribe(&project, |this, _, ev: &ProjectEvent, cx| match ev {
+                ProjectEvent::Refreshed(r) if r.info => this.check_ai(cx),
+                // The highlight follows the open diff, however it was opened (a click here, ↑ ↓ or
+                // ⌘⌥↑ ↓ from the file tab).
+                ProjectEvent::Open(CenterItem::WorkFile { path, diff: true, staged, .. }) => {
+                    this.select(path, *staged);
+                    cx.notify();
                 }
+                ProjectEvent::Open(CenterItem::Conflict { path }) => {
+                    this.select(path, false);
+                    cx.notify();
+                }
+                _ => {}
             }),
         ];
         let mut this = Self {
@@ -194,7 +229,10 @@ impl WorkingChanges {
             committing: false,
             stop: None,
             collapsed: HashSet::new(),
-            list_scroll: [ScrollHandle::new(), ScrollHandle::new()],
+            list_scroll: [UniformListScrollHandle::new(), UniformListScrollHandle::new()],
+            list_rows: [None, None],
+            folds: 0,
+            follow: false,
             short_panel: false,
             selected: None,
             menu_target: None,
@@ -207,6 +245,14 @@ impl WorkingChanges {
         this.sync_draft(window, cx);
         this.check_ai(cx);
         this
+    }
+
+    fn select(&mut self, path: &str, staged: bool) {
+        let now = (path.to_string(), staged);
+        if self.selected.as_ref() != Some(&now) {
+            self.selected = Some(now);
+            self.follow = true;
+        }
     }
 
     /// The commit message box (⇧⌘M focuses it).
@@ -267,6 +313,10 @@ impl WorkingChanges {
     }
 
     pub fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The shortcut reaches here while the box is greyed out too.
+        if self.committing {
+            return;
+        }
         if self.amend {
             self.amend = false;
             let back = self.before_amend.take().unwrap_or_default();
@@ -393,7 +443,7 @@ impl WorkingChanges {
         self.stop = None;
         let weak = cx.entity().downgrade();
         self.project.update(cx, |p, cx| {
-            p.op(
+            p.op_commit(
                 if amend { "Amending…" } else { "Committing…" },
                 move |s| gitnoob_core::work::commit_attempt(s, &message, amend, no_verify),
                 move |p, r, cx| {
@@ -444,11 +494,11 @@ impl WorkingChanges {
     }
 
     fn stage_paths(&self, paths: Vec<String>, cx: &mut App) {
-        self.project.update(cx, |p, cx| p.op("Staging…", move |s| gitnoob_core::work::stage(s, &paths), |_, _, _| {}, cx));
+        self.project.update(cx, |p, cx| p.op_index("Staging…", move |s| gitnoob_core::work::stage(s, &paths), |_, _, _| {}, cx));
     }
 
     fn unstage_paths(&self, paths: Vec<String>, cx: &mut App) {
-        self.project.update(cx, |p, cx| p.op("Unstaging…", move |s| gitnoob_core::work::unstage(s, &paths), |_, _, _| {}, cx));
+        self.project.update(cx, |p, cx| p.op_index("Unstaging…", move |s| gitnoob_core::work::unstage(s, &paths), |_, _, _| {}, cx));
     }
 
     pub fn stage_all(&mut self, cx: &mut Context<Self>) {
@@ -457,7 +507,7 @@ impl WorkingChanges {
             return;
         }
         if s.conflicted.is_empty() {
-            self.project.update(cx, |p, cx| p.op("Staging…", |s| gitnoob_core::work::stage_all(s), |_, _, _| {}, cx));
+            self.project.update(cx, |p, cx| p.op_index("Staging…", |s| gitnoob_core::work::stage_all(s), |_, _, _| {}, cx));
         } else {
             let paths: Vec<String> = s.unstaged.iter().filter(|e| !s.conflicted.contains(&e.path)).map(|e| e.path.clone()).collect();
             self.stage_paths(paths, cx);
@@ -473,7 +523,7 @@ impl WorkingChanges {
     }
 
     fn open_file(&mut self, path: &str, staged: bool, keep: bool, conflicted: bool, cx: &mut Context<Self>) {
-        self.selected = Some((path.to_string(), staged));
+        self.select(path, staged);
         let item = if conflicted { CenterItem::Conflict { path: path.to_string() } } else { CenterItem::WorkFile { path: path.to_string(), diff: true, staged, line: None, keep } };
         self.project.update(cx, |p, cx| p.open(item, cx));
         cx.notify();
@@ -535,11 +585,15 @@ impl WorkingChanges {
             })
     }
 
-    fn render_list(&self, staged: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = ui(cx);
-        let Some(status) = self.project.read(cx).status.clone() else { return div().flex_1().into_any_element() };
+    /// The rows of one list, worked out again only when what they show changed.
+    fn rows_of(&mut self, staged: bool, status: &Arc<WorkingStatus>) -> (Rc<Vec<Entry>>, Rc<Vec<Row>>) {
+        let tree = changes_list::tree_mode();
+        let kept = &self.list_rows[usize::from(staged)];
+        if let Some(k) = kept.as_ref().filter(|k| Arc::ptr_eq(&k.status, status) && k.tree == tree && k.folds == self.folds) {
+            return (k.entries.clone(), k.rows.clone());
+        }
         let mut entries: Vec<Entry> = Vec::new();
-        let conflicted: HashSet<String> = status.conflicted.iter().cloned().collect();
+        let conflicted: HashSet<&String> = status.conflicted.iter().collect();
         if !staged {
             for p in &status.conflicted {
                 entries.push(Entry { path: p.clone(), from: None, kind: "conflicted".into(), additions: 0, deletions: 0 });
@@ -549,91 +603,42 @@ impl WorkingChanges {
         for e in src.iter().filter(|e| staged || !conflicted.contains(&e.path)) {
             entries.push(Entry { path: e.path.clone(), from: e.from.clone(), kind: e.kind.clone(), additions: e.additions, deletions: e.deletions });
         }
-        let tree = changes_list::tree_mode();
-        let rows = changes_list::rows(&entries, tree, &self.collapsed);
+        let rows = Rc::new(changes_list::rows(&entries, tree, &self.collapsed));
+        let entries = Rc::new(entries);
+        self.list_rows[usize::from(staged)] = Some(ListRows { status: status.clone(), tree, folds: self.folds, entries: entries.clone(), rows: rows.clone() });
+        (entries, rows)
+    }
+
+    fn render_list(&mut self, staged: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = ui(cx);
+        let Some(status) = self.project.read(cx).status.clone() else { return div().flex_1().into_any_element() };
+        let (entries, rows) = self.rows_of(staged, &status);
         let empty = entries.is_empty();
         let weak = cx.entity().downgrade();
-        let children: Vec<AnyElement> = rows
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| match row {
-                Row::Folder { path, name, depth, files, collapsed } => {
-                    let folder = path.clone();
-                    let paths: Vec<String> = entries.iter().filter(|e| e.path.starts_with(&format!("{folder}/"))).map(|e| e.path.clone()).collect();
-                    let paths2 = paths.clone();
-                    div()
-                        .id(("folder", ix))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c.hover))
-                        .child(changes_list::folder_row_content(name, *depth, *files, *collapsed, cx))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.menu_target = Some((paths2.clone(), staged, true))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.collapsed.remove(&folder) {
-                                this.collapsed.insert(folder.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .on_drag(DragFile { paths, staged }, |d, _, _, cx| cx.new(|_| DragFileView(format!("{} files", d.paths.len()).into())))
-                        .into_any_element()
-                }
-                Row::File { entry, depth } => {
-                    let e = entries[*entry].clone();
-                    let is_conflict = e.kind == "conflicted";
-                    let selected = self.selected.as_ref().is_some_and(|(p, s)| *p == e.path && *s == staged);
-                    let (p1, p2, p3) = (e.path.clone(), e.path.clone(), e.path.clone());
-                    let action = if is_conflict { "Resolve" } else if staged { "Unstage" } else { "Stage" };
-                    div()
-                        .id(("file", ix))
-                        .group("file-row")
-                        .relative()
-                        .cursor_pointer()
-                        .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
-                        .child(changes_list::file_row_content(&e, *depth, tree, is_conflict, selected, cx))
-                        // Stage / Unstage / Resolve, a labelled button over the counts on hover;
-                        // it masks the end of a long name with the row's own colour.
-                        .child(
-                            div().absolute().right_0().top_0().bottom_0().pl(u(6.)).pr(u(8.)).flex().items_center().bg(if selected { c.selected } else { c.hover }).invisible().group_hover("file-row", |s| s.visible()).child(
-                                div()
-                                    .id(("act", ix))
-                                    .h(u(22.))
-                                    .px(u(8.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(c.border_strong)
-                                    .bg(c.bg)
-                                    .text_size(u(12.))
-                                    .text_color(c.text)
-                                    .hover(|s| s.bg(c.elevated))
-                                    .child(action)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if is_conflict {
-                                            this.open_file(&p3, false, true, true, cx);
-                                        } else if staged {
-                                            this.unstage_paths(vec![p3.clone()], cx);
-                                        } else {
-                                            this.stage_paths(vec![p3.clone()], cx);
-                                        }
-                                    })),
-                            ),
-                        )
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.menu_target = Some((vec![p1.clone()], staged, false))))
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.open_file(&p2, staged, ev.click_count() > 1, is_conflict, cx)))
-                        .on_drag(DragFile { paths: vec![e.path.clone()], staged }, |d, _, _, cx| cx.new(|_| DragFileView(d.paths[0].rsplit('/').next().unwrap_or("").to_string().into())))
-                        .into_any_element()
-                }
-            })
-            .collect();
+        let scroll = self.list_scroll[usize::from(staged)].clone();
+        if self.follow && self.selected.as_ref().is_some_and(|(_, s)| *s == staged) {
+            self.follow = false;
+            let path = self.selected.as_ref().map(|(p, _)| p.as_str()).unwrap_or_default();
+            if let Some(ix) = rows.iter().position(|r| matches!(r, Row::File { entry, .. } if entries[*entry].path == path)) {
+                scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        }
+        // Only the rows in view are built: a checkout of dependencies or a missing .gitignore
+        // puts thousands of files in here.
+        let list = uniform_list(
+            if staged { "staged-rows" } else { "unstaged-rows" },
+            rows.len(),
+            cx.processor(move |this, range: Range<usize>, _, cx| range.filter_map(|ix| rows.get(ix).map(|row| this.render_row(ix, row, &entries, staged, cx))).collect::<Vec<_>>()),
+        )
+        .track_scroll(&scroll)
+        .size_full();
         let accent = c.accent;
         div()
             .id(if staged { "staged-list" } else { "unstaged-list" })
             .flex_1()
             .min_h(u(34.))
+            .w_full()
             .relative()
-            .overflow_y_scroll()
-            .track_scroll(&self.list_scroll[usize::from(staged)])
             // Before the rows set their own target: a right-click on empty space means the list.
             .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                 if ev.button == MouseButton::Right {
@@ -652,11 +657,93 @@ impl WorkingChanges {
                     this.unstage_paths(d.paths.clone(), cx);
                 }
             }))
-            .when(empty, |d| d.child(div().px(u(14.)).py(u(8.)).text_size(u(12.5)).text_color(c.placeholder).child(if staged { "Nothing staged" } else { "No changes" })))
-            .children(children)
-            .vertical_scrollbar(&self.list_scroll[usize::from(staged)])
+            .map(|d| {
+                if empty {
+                    d.child(div().px(u(14.)).py(u(8.)).text_size(u(12.5)).text_color(c.placeholder).child(if staged { "Nothing staged" } else { "No changes" }))
+                } else {
+                    d.child(list)
+                }
+            })
+            .vertical_scrollbar(&scroll)
             .context_menu(move |menu, window, cx| file_menu(weak.clone(), menu, window, cx))
             .into_any_element()
+    }
+
+    fn render_row(&self, ix: usize, row: &Row, entries: &[Entry], staged: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = ui(cx);
+        let tree = changes_list::tree_mode();
+        match row {
+            Row::Folder { path, name, depth, files, collapsed } => {
+                let folder = path.clone();
+                let inside = format!("{path}/");
+                let paths: Vec<String> = entries.iter().filter(|e| e.path.starts_with(&inside)).map(|e| e.path.clone()).collect();
+                let target = MenuTarget { paths: paths.clone(), staged, folder: Some(path.clone()) };
+                div()
+                    .id(("folder", ix))
+                    .w_full()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .child(changes_list::folder_row_content(name, *depth, *files, *collapsed, cx))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.menu_target = Some(target.clone())))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(&folder) {
+                            this.collapsed.insert(folder.clone());
+                        }
+                        this.folds += 1;
+                        cx.notify();
+                    }))
+                    .on_drag(DragFile { paths, staged }, |d, _, _, cx| cx.new(|_| DragFileView(format!("{} files", d.paths.len()).into())))
+                    .into_any_element()
+            }
+            Row::File { entry, depth } => {
+                let e = entries[*entry].clone();
+                let is_conflict = e.kind == "conflicted";
+                let selected = self.selected.as_ref().is_some_and(|(p, s)| *p == e.path && *s == staged);
+                let (p1, p2, p3) = (e.path.clone(), e.path.clone(), e.path.clone());
+                let action = if is_conflict { "Resolve" } else if staged { "Unstage" } else { "Stage" };
+                div()
+                    .id(("file", ix))
+                    .group("file-row")
+                    .relative()
+                    .cursor_pointer()
+                    .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
+                    .child(changes_list::file_row_content(&e, *depth, tree, is_conflict, selected, cx))
+                    // Stage / Unstage / Resolve, a labelled button over the counts on hover;
+                    // it masks the end of a long name with the row's own colour.
+                    .child(
+                        div().absolute().right_0().top_0().bottom_0().pl(u(6.)).pr(u(8.)).flex().items_center().bg(if selected { c.selected } else { c.hover }).invisible().group_hover("file-row", |s| s.visible()).child(
+                            div()
+                                .id(("act", ix))
+                                .h(u(22.))
+                                .px(u(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(c.border_strong)
+                                .bg(c.bg)
+                                .text_size(u(12.))
+                                .text_color(c.text)
+                                .hover(|s| s.bg(c.elevated))
+                                .child(action)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if is_conflict {
+                                        this.open_file(&p3, false, true, true, cx);
+                                    } else if staged {
+                                        this.unstage_paths(vec![p3.clone()], cx);
+                                    } else {
+                                        this.stage_paths(vec![p3.clone()], cx);
+                                    }
+                                })),
+                        ),
+                    )
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.menu_target = Some(MenuTarget { paths: vec![p1.clone()], staged, folder: None })))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.open_file(&p2, staged, ev.click_count() > 1, is_conflict, cx)))
+                    .on_drag(DragFile { paths: vec![e.path.clone()], staged }, |d, _, _, cx| cx.new(|_| DragFileView(d.paths[0].rsplit('/').next().unwrap_or("").to_string().into())))
+                    .into_any_element()
+            }
+        }
     }
 
     fn render_stop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -710,10 +797,24 @@ impl WorkingChanges {
                             .when(!changed.is_empty(), |d| {
                                 d.child(Button::new("stage-retry").label("Stage the hook's changes and retry").small().primary().on_click(cx.listener(move |this, _, window, cx| {
                                     let paths = changed.clone();
+                                    if this.committing {
+                                        return;
+                                    }
+                                    this.committing = true;
+                                    cx.notify();
                                     let task = this.project.read(cx).call(cx, move |s| gitnoob_core::work::stage(s, &paths));
                                     cx.spawn_in(window, async move |this, cx| {
-                                        let _ = task.await;
-                                        this.update_in(cx, |this, window, cx| this.attempt(push, false, window, cx)).ok();
+                                        let staged = task.await;
+                                        this.update_in(cx, |this, window, cx| match staged {
+                                            Ok(_) => this.attempt(push, false, window, cx),
+                                            // Committing now would leave the hook's changes out.
+                                            Err(e) => {
+                                                this.committing = false;
+                                                this.project.update(cx, |p, cx| p.notify(crate::views::Notice::error("Staging failed", e), cx));
+                                                cx.notify();
+                                            }
+                                        })
+                                        .ok();
                                     })
                                     .detach();
                                 })))
@@ -837,7 +938,7 @@ fn file_menu(weak: WeakEntity<WorkingChanges>, menu: gpui_component::menu::Popup
     let Some(status) = project.read(cx).status.clone() else { return menu };
     let mut menu = crate::shell_menu::menu(menu);
     // The empty space under the rows: the whole list.
-    let Some((paths, staged, folder)) = this.read(cx).menu_target.clone() else {
+    let Some(MenuTarget { paths, staged, folder: folder_path }) = this.read(cx).menu_target.clone() else {
         let w = weak.clone();
         let staged = this.read(cx).menu_list_staged;
         return if staged {
@@ -853,7 +954,9 @@ fn file_menu(weak: WeakEntity<WorkingChanges>, menu: gpui_component::menu::Popup
     let conflicted: Vec<String> = paths.iter().filter(|p| status.conflicted.contains(p)).cloned().collect();
     let untracked: Vec<String> = if staged { Vec::new() } else { paths.iter().filter(|p| status.unstaged.iter().any(|e| &e.path == *p && e.kind == "untracked")).cloned().collect() };
     let tracked: Vec<String> = paths.iter().filter(|p| !conflicted.contains(p) && !untracked.contains(p)).cloned().collect();
-    let first = paths.first().cloned().unwrap_or_default();
+    let folder = folder_path.is_some();
+    // What the row is: the folder itself, not the first file in it.
+    let first = folder_path.or_else(|| paths.first().cloned()).unwrap_or_default();
     let single = !folder && paths.len() == 1;
     let deleted = single && status.staged.iter().chain(status.unstaged.iter()).any(|e| e.path == first && e.kind == "deleted");
 
@@ -891,12 +994,12 @@ fn file_menu(weak: WeakEntity<WorkingChanges>, menu: gpui_component::menu::Popup
     // Where it is.
     menu = menu.separator();
     if !staged {
-        let pattern = if folder { format!("{}/", first.rsplit_once('/').map(|(d, _)| d).unwrap_or(&first)) } else { first.clone() };
+        let pattern = gitnoob_core::refs::ignore_rule(&first, folder);
         let pr = project.clone();
-        let label = if folder { format!("Ignore everything in {pattern}") } else { "Add to .gitignore".into() };
+        let label = if folder { format!("Ignore everything in {first}") } else { "Add to .gitignore".into() };
         menu = menu.item(item(label).icon(icon("eye-off")).disabled(!folder && untracked.is_empty()).on_click(move |_, _, cx| {
             let p = pattern.clone();
-            pr.update(cx, |pr, cx| pr.op("Ignoring…", move |s| gitnoob_core::refs::add_to_gitignore(s, &p), |_, _, _| {}, cx));
+            pr.update(cx, |pr, cx| pr.op_index("Ignoring…", move |s| gitnoob_core::refs::add_to_gitignore(s, &p), |_, _, _| {}, cx));
         }));
     }
     let (pr, p1, p2, p3) = (project.clone(), first.clone(), first.clone(), first.clone());
@@ -957,7 +1060,8 @@ impl Render for WorkingChanges {
         let (us, ua, ud, ss, sa, sd, conflicts) = status
             .as_ref()
             .map(|s| {
-                let u_: Vec<_> = s.unstaged.iter().filter(|e| !s.conflicted.contains(&e.path)).collect();
+                let conflicted: HashSet<&String> = s.conflicted.iter().collect();
+                let u_: Vec<_> = s.unstaged.iter().filter(|e| !conflicted.contains(&e.path)).collect();
                 (
                     u_.len() + s.conflicted.len(),
                     u_.iter().map(|e| e.additions).sum(),
@@ -1010,7 +1114,7 @@ pub fn confirm_discard(project: &Entity<Project>, paths: Vec<String>, window: &m
     let project = project.clone();
     cx.spawn(async move |cx| {
         if answer.await.ok() == Some(0) {
-            cx.update(|cx| project.update(cx, |p, cx| p.op("Discarding…", move |s| gitnoob_core::work::discard(s, &paths), |_, _, _| {}, cx)));
+            cx.update(|cx| project.update(cx, |p, cx| p.op_index("Discarding…", move |s| gitnoob_core::work::discard(s, &paths), |_, _, _| {}, cx)));
         }
     })
     .detach();
@@ -1032,7 +1136,7 @@ pub fn confirm_delete(project: &Entity<Project>, paths: Vec<String>, window: &mu
     let project = project.clone();
     cx.spawn(async move |cx| {
         if answer.await.ok() == Some(0) {
-            cx.update(|cx| project.update(cx, |p, cx| p.op("Deleting…", move |s| gitnoob_core::work::delete_untracked(s, &paths), |_, _, _| {}, cx)));
+            cx.update(|cx| project.update(cx, |p, cx| p.op_index("Deleting…", move |s| gitnoob_core::work::delete_untracked(s, &paths), |_, _, _| {}, cx)));
         }
     })
     .detach();
