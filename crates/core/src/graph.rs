@@ -199,14 +199,9 @@ pub fn soloed(state: &AppState, limit: usize, solo: &[String]) -> Result<GraphPa
     // Read the commits first, then work out the picture. The two are separate
     // jobs, and only the second one is hard enough to be worth testing on
     // histories that would be a chore to build a repository for.
-    let mut commits: Vec<Commit> = Vec::with_capacity(limit.min(4096));
-    let mut has_more = false;
-    for oid in walk(&repo, &tips)? {
-        let oid = oid.map_err(err)?;
-        if commits.len() >= limit {
-            has_more = true;
-            break;
-        }
+    let (page, has_more) = first_page(&repo, &tips, limit)?;
+    let mut commits: Vec<Commit> = Vec::with_capacity(page.len());
+    for oid in page {
         let commit = repo.find_commit(oid).map_err(err)?;
         let author = commit.author();
         commits.push(Commit {
@@ -270,6 +265,80 @@ pub fn soloed(state: &AppState, limit: usize, solo: &[String]) -> Result<GraphPa
         .collect();
 
     Ok(GraphPage { rows, has_more })
+}
+
+/// The ids of the newest `limit` commits of the [`walk`], and whether there are more.
+///
+/// Sorting history so that a branch's commits stay together means reading all of it, however
+/// short the page: most of a second on a repository with ninety thousand commits, after every
+/// checkout, stash and fetch that brought nothing. The same tips always give the same list, so
+/// the last one is kept per repository.
+fn first_page(repo: &Repository, solo: &[Oid], limit: usize) -> Result<(Vec<Oid>, bool), String> {
+    static PAGES: Mutex<Vec<Page>> = Mutex::new(Vec::new());
+    // A shallow history changes under the same tips when more of it is fetched.
+    let key = (!repo.is_shallow())
+        .then(|| tips_print(repo, solo))
+        .flatten()
+        .map(|tips| (repo.path().to_path_buf(), tips, limit));
+    if let Some(key) = &key {
+        let kept = PAGES.lock().ok().and_then(|pages| {
+            let page = pages.iter().find(|page| page.key == *key)?;
+            Some((page.oids.clone(), page.has_more))
+        });
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+    }
+
+    let mut oids = Vec::with_capacity(limit.min(4096));
+    let mut has_more = false;
+    for oid in walk(repo, solo)? {
+        let oid = oid.map_err(err)?;
+        if oids.len() >= limit {
+            has_more = true;
+            break;
+        }
+        oids.push(oid);
+    }
+
+    if let (Some(key), Ok(mut pages)) = (key, PAGES.lock()) {
+        pages.retain(|page| page.key.0 != key.0);
+        if pages.len() >= KEPT_PAGES {
+            pages.remove(0);
+        }
+        pages.push(Page {
+            key,
+            oids: oids.clone(),
+            has_more,
+        });
+    }
+    Ok((oids, has_more))
+}
+
+/// One repository's last page: git directory, tips and limit it was read for.
+struct Page {
+    key: (std::path::PathBuf, u64, usize),
+    oids: Vec<Oid>,
+    has_more: bool,
+}
+
+/// How many repositories' pages to keep, at twenty bytes a row.
+const KEPT_PAGES: usize = 16;
+
+/// Everything [`walk`] starts from, in the order it does, as one number.
+fn tips_print(repo: &Repository, solo: &[Oid]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    solo.hash(&mut hasher);
+    if solo.is_empty() {
+        for glob in ["refs/heads/*", "refs/remotes/*", "refs/tags/*"] {
+            for reference in repo.references_glob(glob).ok()? {
+                reference.ok()?.target().hash(&mut hasher);
+            }
+        }
+        repo.head().ok().and_then(|h| h.target()).hash(&mut hasher);
+    }
+    Some(hasher.finish())
 }
 
 /// Puts each stash into the list directly above the commit it was made on.
@@ -640,32 +709,29 @@ struct Against {
 fn against_upstreams(repo: &Repository, limit: usize) -> Against {
     let mut unpushed = HashSet::new();
     let mut unpulled = HashSet::new();
-    let Ok(branches) = repo.branches(Some(BranchType::Local)) else {
+    let Ok(tips) = refs::local_tips(repo) else {
         return Against { unpushed, unpulled };
     };
+    crate::apart::warm(repo, tips.iter().filter_map(refs::LocalTip::pair));
 
-    let mut locals = Vec::new();
+    let locals: Vec<Oid> = tips.iter().map(|tip| tip.oid).collect();
     let mut upstreams = Vec::new();
-    for (branch, _) in branches.flatten() {
-        let Some(local) = branch.get().target() else {
-            continue;
-        };
-        locals.push(local);
-        let Some(upstream) = branch.upstream().ok().and_then(|u| u.get().target()) else {
-            continue;
-        };
+    for (local, upstream) in tips.iter().filter_map(refs::LocalTip::pair) {
         if local == upstream {
             continue;
         }
-        upstreams.push(upstream);
-
-        let Ok(mut walk) = repo.revwalk() else {
-            continue;
-        };
-        if walk.push(local).is_err() || walk.hide(upstream).is_err() {
+        // Most branches are only behind, or only ahead: the count, which is remembered, says
+        // which of the two walks there is any point in.
+        let (ahead, behind) =
+            crate::apart::ahead_behind(repo, (local, upstream)).unwrap_or((1, 1));
+        if behind > 0 {
+            upstreams.push(upstream);
+        }
+        if ahead == 0 {
             continue;
         }
-        unpushed.extend(walk.flatten().take(limit));
+
+        unpushed.extend(crate::apart::only_ours(repo, (local, upstream), limit));
     }
 
     if !upstreams.is_empty() {
@@ -713,6 +779,11 @@ fn trunk_tip(repo: &Repository) -> Option<Oid> {
     head.target()
 }
 
+/// Whether `newer` has everything `older` has.
+fn descends(repo: &Repository, newer: Oid, older: Oid) -> bool {
+    crate::apart::ahead_behind(repo, (older, newer)).is_some_and(|(only_older, _)| only_older == 0)
+}
+
 /// A local branch's tip, or its upstream's when that is strictly ahead of it.
 fn furthest(repo: &Repository, branch: &Branch) -> Option<Oid> {
     let local = branch.get().target()?;
@@ -730,7 +801,7 @@ fn furthest(repo: &Repository, branch: &Branch) -> Option<Oid> {
                 .and_then(|b| b.get().target())
         });
     match upstream {
-        Some(up) if up != local && repo.graph_descendant_of(up, local).unwrap_or(false) => Some(up),
+        Some(up) if up != local && descends(repo, up, local) => Some(up),
         _ => Some(local),
     }
 }
@@ -816,7 +887,7 @@ fn link_folded(
         let mut links: Vec<(usize, Oid)> = Vec::new();
         for tip in tips {
             let tip_oid = rows[tip].oid;
-            let Ok(base) = repo.merge_base(anchor, tip_oid) else {
+            let Some(base) = crate::apart::merge_base(repo, anchor, tip_oid) else {
                 continue;
             };
             // Already in the trunk the ordinary way, or ahead of it: nothing

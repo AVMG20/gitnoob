@@ -1012,3 +1012,155 @@ fn picked_lines_of_a_crlf_blob_under_autocrlf_keep_their_endings() {
         original.replace("line 5\r\n", "line 5\r\nextra\r\n")
     );
 }
+
+// --- the diff on screen is a moment old ---------------------------------------
+
+/// Three hunks well apart, and the headers the window has on screen for them.
+fn three_hunks(tag: &str) -> (Sandbox, Vec<String>) {
+    let sandbox = Sandbox::new(tag);
+    let original = numbered(1..=60, "\n");
+    sandbox.commit("a.txt", &original, "Base");
+    sandbox.write(
+        "a.txt",
+        &original
+            .replace("line 5\n", "line 5\nfirst\nfirst again\n")
+            .replace("line 30\n", "line 30\nsecond\n")
+            .replace("line 55\n", "line 55\nthird\n"),
+    );
+    let seen = headers(&sandbox, diff::Side::Unstaged);
+    assert_eq!(seen.len(), 3);
+    (sandbox, seen)
+}
+
+fn headers(sandbox: &Sandbox, side: diff::Side) -> Vec<String> {
+    diff::working_file_diff(&sandbox.state(), "a.txt", side)
+        .unwrap()
+        .hunks
+        .into_iter()
+        .map(|hunk| hunk.header)
+        .collect()
+}
+
+#[test]
+fn a_second_click_on_stage_takes_the_hunk_that_was_clicked() {
+    let (sandbox, seen) = three_hunks("seen-stage");
+    let state = sandbox.state();
+    let stage = |at: usize| {
+        work::apply_hunk_seen(&state, "a.txt", at, &seen[at], HunkAction::Stage, None)
+    };
+
+    stage(0).unwrap();
+    // The window still shows all three: this is its second one, and by now the diff's first.
+    stage(1).unwrap();
+    let staged = sandbox.staged("a.txt");
+    assert!(staged.contains("first") && staged.contains("second"));
+    assert!(!staged.contains("third"), "{staged}");
+
+    // The same click again: that hunk is gone, and its neighbour is left alone.
+    assert!(stage(1).is_err());
+    assert!(!sandbox.staged("a.txt").contains("third"));
+
+    let seen = headers(&sandbox, diff::Side::Staged);
+    let unstage = |at: usize| {
+        work::apply_hunk_seen(&state, "a.txt", at, &seen[at], HunkAction::Unstage, None)
+    };
+    unstage(0).unwrap();
+    unstage(1).unwrap();
+    assert!(refs::status(&state).unwrap().staged.is_empty());
+}
+
+#[test]
+fn a_second_click_on_discard_throws_away_the_hunk_that_was_clicked() {
+    let (sandbox, seen) = three_hunks("seen-discard");
+    let state = sandbox.state();
+    let discard = |at: usize, lines: Option<Lines>| {
+        work::apply_hunk_seen(&state, "a.txt", at, &seen[at], HunkAction::Discard, lines)
+    };
+
+    discard(0, None).unwrap();
+    discard(1, None).unwrap();
+    let left = sandbox.read("a.txt");
+    assert!(left.contains("third") && !left.contains("second"), "{left}");
+
+    // Picked lines are named by numbers that have moved.
+    let picked = Lines {
+        added: vec![59],
+        removed: vec![],
+    };
+    assert!(discard(2, Some(picked)).is_err());
+    assert_eq!(sandbox.read("a.txt"), left);
+}
+
+#[test]
+fn a_hunk_of_a_new_file_stages_by_its_header_too() {
+    let sandbox = Sandbox::new("seen-new");
+    sandbox.commit("base.txt", "one\n", "Base");
+    sandbox.write("a.txt", "one\ntwo\n");
+    let seen = headers(&sandbox, diff::Side::Unstaged);
+    work::apply_hunk_seen(
+        &sandbox.state(),
+        "a.txt",
+        0,
+        &seen[0],
+        HunkAction::Stage,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sandbox.staged("a.txt"), "one\ntwo\n");
+}
+
+// --- counting only what changed ----------------------------------------------
+
+#[test]
+fn line_counts_are_of_the_files_named_whatever_their_names() {
+    let sandbox = Sandbox::new("counted");
+    let long = numbered(1..=40, "\n");
+    for path in ["pages/[id].txt", "pages/i.txt", "old/moved.txt", "same.txt"] {
+        sandbox.commit(path, &long, path);
+    }
+    sandbox.write("pages/[id].txt", &format!("{long}one\ntwo\n"));
+    std::fs::create_dir_all(sandbox.root.join("fresh/deep")).unwrap();
+    sandbox.write("fresh/deep/new.txt", "a\nb\nc\n");
+    sandbox.git(&["mv", "old/moved.txt", "moved.txt"]);
+    sandbox.write("moved.txt", &format!("{long}more\n"));
+    sandbox.git(&["add", "moved.txt"]);
+
+    let status = refs::status_counted(&sandbox.state()).unwrap();
+    let of = |list: &[refs::StatusEntry], path: &str| {
+        let entry = list.iter().find(|e| e.path == path).unwrap();
+        (entry.additions, entry.deletions)
+    };
+    assert_eq!(of(&status.unstaged, "pages/[id].txt"), (2, 0));
+    assert_eq!(of(&status.unstaged, "fresh/deep/new.txt"), (3, 0));
+    assert_eq!(status.unstaged.len(), 2);
+    assert_eq!(of(&status.staged, "moved.txt"), (1, 0));
+    assert_eq!(status.staged[0].from.as_deref(), Some("old/moved.txt"));
+}
+
+#[test]
+fn an_ignore_rule_for_one_file_matches_that_file_only() {
+    let sandbox = Sandbox::new("ignore-rule");
+    sandbox.commit("a.txt", "one\n", "Base");
+    let files = [
+        "pages/[id].vue",
+        "pages/i.vue",
+        "build/out.txt",
+        "app/build/kept.txt",
+    ];
+    for path in files {
+        let file = sandbox.root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x\n").unwrap();
+    }
+    let state = sandbox.state();
+    refs::add_to_gitignore(&state, &refs::ignore_rule("pages/[id].vue", false)).unwrap();
+    refs::add_to_gitignore(&state, &refs::ignore_rule("build", true)).unwrap();
+
+    let left: Vec<String> = refs::status(&state)
+        .unwrap()
+        .unstaged
+        .into_iter()
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(left, [".gitignore", "app/build/kept.txt", "pages/i.vue"]);
+}

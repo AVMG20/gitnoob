@@ -2506,6 +2506,67 @@ impl Lines {
     }
 }
 
+/// [`apply_hunk`] for a hunk picked on screen, with the `@@` header it had there.
+///
+/// A hunk is named by its place in the diff, and the diff on screen is a moment old: staging the
+/// first hunk makes the second one the first, and a click on it before the window caught up
+/// staged the one after it. Or threw it away. So the header is compared, and a hunk that moved is
+/// looked for by the lines it covers.
+pub fn apply_hunk_seen(
+    state: &AppState,
+    path: &str,
+    hunk_index: usize,
+    seen: &str,
+    action: HunkAction,
+    lines: Option<Lines>,
+) -> Result<String, String> {
+    let root = state.path()?;
+    let pathspec = format!(":(literal){path}");
+    let mut args = plain_diff();
+    if action == HunkAction::Unstage {
+        args.push("--cached");
+    }
+    args.extend(["--", pathspec.as_str()]);
+    let diff = git_cmd::run_checked(&root, &args)?;
+    // An untracked file is in no diff yet; it has the one hunk.
+    if diff.trim().is_empty() {
+        return apply_hunk(state, path, hunk_index, action, lines);
+    }
+    let (_, hunks) = split_hunks(&diff);
+    let now: Vec<_> = hunks.iter().map(|hunk| header_ranges(hunk[0])).collect();
+    let wanted = header_ranges(seen);
+    if now.get(hunk_index) == Some(&wanted) {
+        return apply_hunk(state, path, hunk_index, action, lines);
+    }
+    let changed = || format!("{path} changed since this diff was read. Look at it again first.");
+    // Lines are picked by number, and the numbers are what moved.
+    if lines.is_some_and(|lines| !lines.is_empty()) {
+        return Err(changed());
+    }
+    let (Some((old, new)), true) = (wanted, now.iter().all(Option::is_some)) else {
+        return Err(changed());
+    };
+    // Staging a hunk leaves the work tree side of the others where it was, unstaging and
+    // discarding leave the side they are measured against.
+    let mut same = now
+        .iter()
+        .enumerate()
+        .filter(|(_, at)| at.is_some_and(|(o, n)| o == old || n == new));
+    match (same.next(), same.next()) {
+        (Some((at, _)), None) => apply_hunk(state, path, at, action, None),
+        _ => Err(changed()),
+    }
+}
+
+/// The lines an `@@ -a,b +c,d @@` header covers, as written: `a,b` and `c,d`.
+fn header_ranges(header: &str) -> Option<(&str, &str)> {
+    let inner = header.strip_prefix("@@")?.split("@@").next()?;
+    let mut parts = inner.split_whitespace();
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    Some((old, new))
+}
+
 /// Applies one hunk of a file's diff.
 ///
 /// Rather than reimplementing patch arithmetic, this asks git for the same diff

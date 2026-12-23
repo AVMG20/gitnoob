@@ -3,6 +3,7 @@
 //! background thread (`state::run` in the app crate). Async forge and AI calls
 //! are driven with [`rt::block_on`].
 pub mod ai;
+pub mod apart;
 pub mod avatar;
 pub mod blame;
 pub mod cargo;

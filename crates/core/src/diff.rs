@@ -32,7 +32,7 @@ pub struct CommitDetail {
     pub files: Vec<FileChange>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Hash)]
 pub struct DiffLine {
     /// ' ' context, '+' addition, '-' deletion, '\\' the no-newline remark.
     pub origin: char,
@@ -67,13 +67,13 @@ fn eofnl(origin: char) -> Option<DiffLine> {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Hash)]
 pub struct DiffHunk {
     pub header: String,
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Hash)]
 pub struct FileDiff {
     pub path: String,
     /// The name the file had before it was moved, when this diff is one half

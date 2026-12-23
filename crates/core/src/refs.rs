@@ -163,40 +163,36 @@ pub fn tree(state: &AppState) -> Result<RefTree, String> {
         .filter(|_| !repo.head_detached().unwrap_or(false))
         .and_then(|h| h.shorthand().map(|s| s.to_string()));
 
-    let mut locals = Vec::new();
-    for branch in repo.branches(Some(BranchType::Local)).map_err(err)? {
-        let (branch, _) = branch.map_err(err)?;
-        let name = match branch.name().map_err(err)? {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        let oid = match branch.get().target() {
-            Some(o) => o,
-            None => continue,
-        };
+    let settings = repo.config().and_then(|mut c| c.snapshot()).ok();
+    let tips = local_tips(&repo)?;
+    crate::apart::warm(&repo, tips.iter().filter_map(LocalTip::pair));
 
+    let mut locals = Vec::new();
+    for tip in tips {
         // Ahead/behind is what drives the "safe to push?" question later on.
-        let (upstream, ahead, behind) = match branch.upstream() {
-            Ok(up) => {
-                let up_name = up.name().ok().flatten().map(|s| s.to_string());
-                let counts = up
-                    .get()
-                    .target()
-                    .and_then(|up_oid| repo.graph_ahead_behind(oid, up_oid).ok())
-                    .unwrap_or((0, 0));
-                (up_name, counts.0, counts.1)
-            }
-            Err(_) => (None, 0, 0),
-        };
+        let (ahead, behind) = tip
+            .pair()
+            .and_then(|pair| crate::apart::ahead_behind(&repo, pair))
+            .unwrap_or((0, 0));
+        let LocalTip {
+            name,
+            oid,
+            upstream,
+        } = tip;
+        let upstream = upstream.map(|(name, _)| name);
+        let follows_what = settings.as_ref().and_then(|c| follows(c, &name));
         let gone = if upstream.is_none() {
-            configured_upstream(&repo, &name).map(|(remote, merge)| tracking_name(&remote, &merge))
+            follows_what
+                .as_ref()
+                .map(|(remote, merge)| tracking_name(remote, merge))
         } else {
             None
         };
         let push_to = upstream.as_ref().and_then(|_| {
-            let (remote, _) = configured_upstream(&repo, &name).filter(|(r, _)| r != ".")?;
-            let (dest, _) = crate::remote::push_target(&repo, &remote, &name);
-            Some(tracking_name(&remote, &dest))
+            let (remote, _) = follows_what.as_ref().filter(|(r, _)| r != ".")?;
+            let (dest, _) =
+                crate::remote::push_target_of(&repo, remote, &name, follows_what.as_ref());
+            Some(tracking_name(remote, &dest))
         });
 
         locals.push(LocalBranch {
@@ -287,6 +283,69 @@ pub fn tree(state: &AppState) -> Result<RefTree, String> {
         tags,
         stashes,
     })
+}
+
+/// A local branch as a list of them needs it.
+pub struct LocalTip {
+    pub name: String,
+    pub oid: git2::Oid,
+    /// The upstream, when it still exists: its short name and its tip.
+    pub upstream: Option<(String, git2::Oid)>,
+}
+
+impl LocalTip {
+    /// The two commits an ahead count compares.
+    pub fn pair(&self) -> Option<crate::apart::Pair> {
+        self.upstream.as_ref().map(|(_, up)| (self.oid, *up))
+    }
+}
+
+/// Every local branch with its upstream.
+///
+/// The answer `Branch::upstream` gives, for all of them at once: that one reads the config and
+/// sets the remote up again for each branch, which with a few hundred branches was most of a
+/// second per refresh.
+pub fn local_tips(repo: &Repository) -> Result<Vec<LocalTip>, String> {
+    let settings = repo.config().and_then(|mut c| c.snapshot()).ok();
+    let mut remotes: HashMap<String, Option<git2::Remote<'_>>> = HashMap::new();
+    let mut upstream_of = |name: &str| {
+        let config = settings.as_ref()?;
+        let remote = config.get_string(&format!("branch.{name}.remote")).ok()?;
+        let merge = config.get_string(&format!("branch.{name}.merge")).ok()?;
+        let full = if remote == "." {
+            merge
+        } else {
+            let found = remotes
+                .entry(remote)
+                .or_insert_with_key(|remote| repo.find_remote(remote).ok())
+                .as_ref()?;
+            let spec = found
+                .refspecs()
+                .find(|s| s.direction() == git2::Direction::Fetch && s.src_matches(&merge))?;
+            spec.transform(&merge).ok()?.as_str()?.to_string()
+        };
+        let reference = repo.find_reference(&full).ok()?;
+        let tip = reference.resolve().ok()?.target()?;
+        Some((reference.shorthand()?.to_string(), tip))
+    };
+
+    let mut tips = Vec::new();
+    for branch in repo.branches(Some(BranchType::Local)).map_err(err)? {
+        let (branch, _) = branch.map_err(err)?;
+        let Some(name) = branch.name().map_err(err)?.map(str::to_string) else {
+            continue;
+        };
+        let Some(oid) = branch.get().target() else {
+            continue;
+        };
+        let upstream = upstream_of(&name);
+        tips.push(LocalTip {
+            name,
+            oid,
+            upstream,
+        });
+    }
+    Ok(tips)
 }
 
 /// One ref decorating a commit in the graph.
@@ -425,17 +484,26 @@ pub fn status_counted(state: &AppState) -> Result<WorkingStatus, String> {
     let mut out = status(state)?;
     let repo = state.repo()?;
 
-    let head_tree = match repo.head() {
-        Ok(head) => Some(head.peel_to_tree().map_err(err)?),
-        // No commits yet: everything staged is new against an empty tree.
-        Err(_) => None,
-    };
-    let staged = repo
-        .diff_tree_to_index(head_tree.as_ref(), None, Some(&mut count_options()))
-        .map_err(err)?;
-    fill_counts(staged, &mut out.staged, false);
+    if !out.staged.is_empty() {
+        let head_tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_tree().map_err(err)?),
+            // No commits yet: everything staged is new against an empty tree.
+            Err(_) => None,
+        };
+        let staged = repo
+            .diff_tree_to_index(
+                head_tree.as_ref(),
+                None,
+                Some(&mut count_options(&out.staged)),
+            )
+            .map_err(err)?;
+        fill_counts(staged, &mut out.staged, false);
+    }
+    if out.unstaged.is_empty() {
+        return Ok(out);
+    }
 
-    let mut opts = count_options();
+    let mut opts = count_options(&out.unstaged);
     // Without the content flag an untracked file is in the diff with no lines
     // at all, and a new file would read as an empty one. Past a few hundred
     // untracked files, which is a missing `.gitignore` rather than work in
@@ -465,9 +533,22 @@ pub const MAX_COUNTED_UNTRACKED: usize = 500;
 /// panel slow, and nobody reads a number that large anyway.
 const COUNT_MAX_BYTES: i64 = 2 * 1024 * 1024;
 
-fn count_options() -> git2::DiffOptions {
+/// The options for counting the lines of `entries`, and of nothing else.
+///
+/// The status has just been through the whole tree to find out which files changed. Named here
+/// one by one, and taken literally, libgit2 goes straight to them instead of through all of the
+/// tree a second time. A move needs both its names in the diff to be paired up.
+fn count_options(entries: &[StatusEntry]) -> git2::DiffOptions {
     let mut opts = git2::DiffOptions::new();
-    opts.context_lines(0).max_size(COUNT_MAX_BYTES);
+    opts.context_lines(0)
+        .max_size(COUNT_MAX_BYTES)
+        .disable_pathspec_match(true);
+    for entry in entries {
+        opts.pathspec(&entry.path);
+        if let Some(from) = &entry.from {
+            opts.pathspec(from);
+        }
+    }
     opts
 }
 
@@ -1162,7 +1243,12 @@ pub fn upstream_of(state: &AppState, name: &str) -> Option<String> {
 /// outlives the ref: after a merged branch is deleted on the remote and
 /// pruned here, this still answers where it used to go.
 pub fn configured_upstream(repo: &Repository, branch: &str) -> Option<(String, String)> {
-    let config = repo.config().ok()?.snapshot().ok()?;
+    follows(&repo.config().ok()?.snapshot().ok()?, branch)
+}
+
+/// [`configured_upstream`] out of a config already read, for a caller that asks it of every
+/// branch: reading the config again for each was most of what listing them cost.
+fn follows(config: &git2::Config, branch: &str) -> Option<(String, String)> {
     let remote = config.get_string(&format!("branch.{branch}.remote")).ok()?;
     let merge = config.get_string(&format!("branch.{branch}.merge")).ok()?;
     let merge = merge
@@ -2150,6 +2236,28 @@ pub fn delete_branches(state: &AppState, branches: &[Doomed]) -> Result<Removal,
 }
 
 /// Adds a pattern to the repository's `.gitignore`, creating it if needed.
+/// The rule that ignores this one file or folder and nothing else.
+///
+/// It starts at the top of the repository: `build/` on its own ignores every folder of that name.
+/// And the signs a pattern gives a meaning are taken as they are, or a page called `[id].vue`
+/// got a rule that matches `i.vue` and `d.vue`.
+pub fn ignore_rule(path: &str, folder: bool) -> String {
+    let mut rule = String::from("/");
+    for sign in path.trim_matches('/').chars() {
+        if matches!(sign, '\\' | '*' | '?' | '[') {
+            rule.push('\\');
+        }
+        rule.push(sign);
+    }
+    if folder {
+        rule.push('/');
+    } else if let Some(name) = rule.strip_suffix(' ') {
+        // A space at the end is dropped unless it is escaped.
+        rule = format!("{name}\\ ");
+    }
+    rule
+}
+
 pub fn add_to_gitignore(state: &AppState, pattern: &str) -> Result<String, String> {
     add_ignore_rule(state, pattern, false)
 }
@@ -2172,7 +2280,12 @@ pub fn add_ignore_rule(state: &AppState, pattern: &str, local: bool) -> Result<S
     } else {
         (root.join(".gitignore"), ".gitignore")
     };
-    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Written back as if it had been empty, the rules already in it would be gone.
+        Err(e) => return Err(format!("Could not read {name}: {e}")),
+    };
 
     if text
         .lines()

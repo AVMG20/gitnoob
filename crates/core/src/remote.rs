@@ -788,10 +788,21 @@ pub fn push(
 /// branch goes to its own name instead and is set to follow that, which is
 /// what its first push would have done if it had been started cleanly.
 pub fn push_target(repo: &git2::Repository, remote: &str, branch: &str) -> (String, bool) {
-    match crate::refs::configured_upstream(repo, branch) {
-        Some((tracked, merge)) if tracked == remote && merge == branch => (merge, false),
+    let follows = crate::refs::configured_upstream(repo, branch);
+    push_target_of(repo, remote, branch, follows.as_ref())
+}
+
+/// [`push_target`] for a branch whose upstream (remote, name there) was read already.
+pub fn push_target_of(
+    repo: &git2::Repository,
+    remote: &str,
+    branch: &str,
+    follows: Option<&(String, String)>,
+) -> (String, bool) {
+    match follows {
+        Some((tracked, merge)) if tracked == remote && merge == branch => (merge.clone(), false),
         Some((tracked, merge)) if tracked == remote && is_review_remote(repo, remote) => {
-            (merge, false)
+            (merge.clone(), false)
         }
         _ => (branch.to_string(), true),
     }

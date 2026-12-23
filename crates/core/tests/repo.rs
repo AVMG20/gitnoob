@@ -14660,3 +14660,131 @@ class Checkout
         info.signature
     );
 }
+
+/// The counts worked out in one go for many branches are the ones git gives, across merges and
+/// commits dated out of order.
+#[test]
+fn many_branches_get_the_same_ahead_and_behind_git_counts() {
+    let sandbox = Sandbox::new("apart");
+    let commit = |name: &str, date: usize| {
+        sandbox.write(&format!("{name}.txt"), name);
+        sandbox.git(&["add", "-A"]);
+        let when = format!("{} +0000", 1_700_000_000 + date * 3600);
+        sandbox.git(&[
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            name,
+            "--date",
+            &when,
+        ]);
+    };
+    commit("base", 50);
+    for n in 0..4 {
+        commit(&format!("main-{n}"), 40 - n);
+    }
+    for n in 0..8 {
+        let branch = format!("topic-{n}");
+        sandbox.git(&["checkout", "-q", "-b", &branch, &format!("main~{}", n % 4)]);
+        for k in 0..=n % 3 {
+            commit(&format!("{branch}-{k}"), 90 - 10 * k);
+        }
+        if n >= 4 {
+            let other = format!("topic-{}", n - 4);
+            sandbox.git(&["merge", "-q", "--no-edit", &other]);
+        }
+        sandbox.git(&["branch", "-q", "--set-upstream-to", "main"]);
+    }
+
+    let tree = refs::tree(&sandbox.state()).unwrap();
+    for n in 0..8 {
+        let name = format!("topic-{n}");
+        let branch = tree.locals.iter().find(|b| b.name == name).unwrap();
+        let counted = sandbox.git(&[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{name}...main"),
+        ]);
+        let expected: Vec<usize> = counted
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert_eq!(
+            [branch.ahead, branch.behind],
+            expected[..],
+            "{name} against main"
+        );
+        assert_eq!(branch.upstream.as_deref(), Some("main"));
+    }
+}
+
+/// The upstream found for all branches at once is the one git resolves for each.
+#[test]
+fn upstreams_follow_the_remotes_own_refspec() {
+    let sandbox = Sandbox::new("upstreams");
+    sandbox.commit("a.txt", "one\n", "Base");
+    let head = sandbox.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // A remote with a slash in its name, and one that keeps its branches somewhere else.
+    sandbox.git(&["remote", "add", "team/fork", "/nowhere"]);
+    sandbox.git(&["remote", "add", "odd", "/nowhere"]);
+    sandbox.git(&[
+        "config",
+        "remote.odd.fetch",
+        "+refs/heads/*:refs/remotes/elsewhere/*",
+    ]);
+    for (at, branch, remote, merge) in [
+        ("refs/remotes/team/fork/x", "slash", "team/fork", "x"),
+        ("refs/remotes/elsewhere/y", "moved", "odd", "y"),
+        ("refs/heads/main", "near", ".", "main"),
+        ("refs/heads/main", "lost", "odd", "gone"),
+    ] {
+        sandbox.git(&["update-ref", at, &head]);
+        sandbox.git(&["branch", branch]);
+        sandbox.git(&["config", &format!("branch.{branch}.remote"), remote]);
+        let merge = format!("refs/heads/{merge}");
+        sandbox.git(&["config", &format!("branch.{branch}.merge"), &merge]);
+    }
+
+    let tree = refs::tree(&sandbox.state()).unwrap();
+    let of = |name: &str| {
+        let branch = tree.locals.iter().find(|b| b.name == name).unwrap();
+        (branch.upstream.clone(), branch.gone.clone())
+    };
+    assert_eq!(of("slash"), (Some("team/fork/x".into()), None));
+    assert_eq!(of("moved"), (Some("elsewhere/y".into()), None));
+    assert_eq!(of("near"), (Some("main".into()), None));
+    assert_eq!(of("lost"), (None, Some("odd/gone".into())));
+    assert_eq!(of("main"), (None, None));
+}
+
+/// The list of commits is kept between reads for as long as every ref stays where it is.
+#[test]
+fn the_graph_read_again_follows_every_ref_that_moved() {
+    let sandbox = Sandbox::new("page");
+    sandbox.commit("a.txt", "one\n", "Base");
+    sandbox.git(&["checkout", "-q", "-b", "side"]);
+    sandbox.commit("b.txt", "two\n", "Side");
+    sandbox.git(&["checkout", "-q", "main"]);
+    let state = sandbox.state();
+    let summaries = || -> Vec<String> {
+        let page = graph::build(&state, 50).unwrap();
+        page.rows.into_iter().map(|row| row.summary).collect()
+    };
+    assert_eq!(summaries(), ["Side", "Base"]);
+    assert_eq!(summaries(), ["Side", "Base"]);
+
+    sandbox.commit("a.txt", "three\n", "Main");
+    assert_eq!(summaries().len(), 3);
+    sandbox.git(&["branch", "-q", "-D", "side"]);
+    assert_eq!(summaries(), ["Main", "Base"]);
+    assert_eq!(graph::build(&state, 1).unwrap().rows.len(), 1);
+    // Detached at a commit no branch has.
+    sandbox.git(&["checkout", "-q", "--detach"]);
+    sandbox.commit("c.txt", "four\n", "Loose");
+    assert_eq!(summaries(), ["Loose", "Main", "Base"]);
+    sandbox.git(&["checkout", "-q", "main"]);
+    assert_eq!(summaries(), ["Main", "Base"]);
+}
