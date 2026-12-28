@@ -79,8 +79,9 @@ pub struct FileTree {
     generation: u64,
     /// What was typed over the tree: only the rows on screen with it in their name show.
     typed: String,
-    /// Folders opened or shut by hand since: they stay, with everything in them.
-    touched: HashSet<String>,
+    /// The click that ended a search, and what it was on. The rows move under the pointer then, so
+    /// a double click's second half is still about that one.
+    ended_on: Option<(std::time::Instant, String)>,
     /// The colour of each changed path and of every folder above one (see [`shared_status`]).
     status: HashMap<String, &'static str>,
     /// The status these colours were worked out from.
@@ -116,7 +117,6 @@ impl FileTree {
             cx.subscribe_in(&filter, window, |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     this.typed.clear();
-                    this.touched.clear();
                     this.query = input.read(cx).value().trim().to_string();
                     this.run_filter(cx);
                 }
@@ -144,7 +144,7 @@ impl FileTree {
             found: None,
             generation: 0,
             typed: String::new(),
-            touched: HashSet::new(),
+            ended_on: None,
             status: HashMap::new(),
             status_of: None,
             deleted: HashMap::new(),
@@ -282,7 +282,7 @@ impl FileTree {
             }
         }
         if !self.typed.is_empty() {
-            rows = narrow(rows, &self.typed, &self.touched);
+            rows = narrow(rows, &self.typed);
         }
         self.depths = Arc::new(rows.iter().map(|r| r.depth).collect());
         self.rows = Arc::new(rows);
@@ -362,9 +362,6 @@ impl FileTree {
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.typed.is_empty() {
-            self.touched.insert(path.to_string());
-        }
         if path == scratch::ROOT {
             shell_store::update(cx, |s| s.scratches_open = !s.scratches_open);
             // Every project's tree shows the folder, and they all watch the list.
@@ -384,7 +381,6 @@ impl FileTree {
         self.query.clear();
         self.found = None;
         self.typed.clear();
-        self.touched.clear();
         if scratch::is_row(path) && !shell_store::get(cx).scratches_open {
             shell_store::update(cx, |s| s.scratches_open = true);
         }
@@ -424,6 +420,15 @@ impl FileTree {
 
     fn click(&mut self, row: &Row, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = ev.modifiers();
+        if let Some((at, path)) = self.ended_on.take()
+            && ev.click_count() >= 2
+            && at.elapsed().as_millis() < 700
+        {
+            if self.rows.iter().any(|r| r.path == path && !r.dir && !r.deleted) {
+                self.open_file(&path, true, window, cx);
+            }
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         if m.platform {
             if !self.selected.remove(&row.path) {
@@ -455,6 +460,11 @@ impl FileTree {
             }
         }
         self.cursor = Some(row.path.clone());
+        // Picked: the search has done its work. ⌘ and ⇧ are still picking.
+        if !self.typed.is_empty() && !m.platform && !m.shift {
+            self.ended_on = Some((std::time::Instant::now(), row.path.clone()));
+            self.end_search(cx);
+        }
         cx.notify();
     }
 
@@ -485,7 +495,7 @@ impl FileTree {
 
     /// While typing: a folder that shows only because something in it matched.
     fn only_leads(&self, ix: usize) -> bool {
-        !self.typed.is_empty() && self.touched.is_empty() && self.rows.get(ix).is_some_and(|r| r.positions.is_empty())
+        !self.typed.is_empty() && self.rows.get(ix).is_some_and(|r| r.positions.is_empty())
     }
 
     /// Typed over the tree. True when the key was one for it: a character adds to what is typed,
@@ -496,7 +506,10 @@ impl FileTree {
             return false;
         }
         match k.key.as_str() {
-            "escape" if !self.typed.is_empty() => self.typed.clear(),
+            "escape" if !self.typed.is_empty() => {
+                self.end_search(cx);
+                return true;
+            }
             "backspace" if !self.typed.is_empty() => {
                 self.typed.pop();
             }
@@ -505,31 +518,34 @@ impl FileTree {
                 if self.typed.is_empty() && ch.trim().is_empty() {
                     return false;
                 }
-                // A folder was opened out of the last search: what comes now is another one.
-                if !self.touched.is_empty() {
-                    self.typed.clear();
-                }
                 self.typed.push_str(ch);
             }
         }
-        self.touched.clear();
-        self.rebuild(cx);
         if self.typed.is_empty() {
-            // Everything is back: the row the keyboard is on stays in view.
-            if let Some(ix) = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c)) {
-                self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
-            }
-        } else {
-            // On the best match, and nothing else selected: a key that acts on the selection must
-            // not reach a row that is not on screen.
-            let best = best_match(&self.rows, &self.typed);
-            self.cursor = best.map(|ix| self.rows[ix].path.clone());
-            self.anchor = self.cursor.clone();
-            self.selected = self.cursor.iter().cloned().collect();
-            self.scroll.scroll_to_item(best.unwrap_or(0), ScrollStrategy::Top);
+            self.end_search(cx);
+            return true;
         }
+        self.rebuild(cx);
+        // On the best match, and nothing else selected: a key that acts on the selection must not
+        // reach a row that is not on screen.
+        let best = best_match(&self.rows, &self.typed);
+        self.cursor = best.map(|ix| self.rows[ix].path.clone());
+        self.anchor = self.cursor.clone();
+        self.selected = self.cursor.iter().cloned().collect();
+        self.scroll.scroll_to_item(best.unwrap_or(0), ScrollStrategy::Top);
         cx.notify();
         true
+    }
+
+    /// Every row is back, with the one the keyboard is on in view. Something was picked, or the
+    /// search was given up.
+    fn end_search(&mut self, cx: &mut Context<Self>) {
+        self.typed.clear();
+        self.rebuild(cx);
+        if let Some(ix) = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c)) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        cx.notify();
     }
 
     /// The selected files and folders of the repository, scratches left out.
@@ -1016,31 +1032,21 @@ fn scratch_rows(open: bool, files: &[String], rows: &mut Vec<Row>) {
 }
 
 /// The rows with `typed` somewhere in their name, whatever the case, and the folders those are in.
-/// Only what is on screen is looked at: a folder that is shut answers for its own name. One in
-/// `touched` was opened or shut since the typing began and stays, with everything in it.
-fn narrow(rows: Vec<Row>, typed: &str, touched: &HashSet<String>) -> Vec<Row> {
+/// Only what is on screen is looked at: a folder that is shut answers for its own name.
+fn narrow(rows: Vec<Row>, typed: &str) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     // The folders above the row at hand, and whether each is in `out` yet.
     let mut above: Vec<(Row, bool)> = Vec::new();
-    // The depth of a touched folder whose rows are passing.
-    let mut whole: Option<usize> = None;
     for mut row in rows {
-        if whole.is_some_and(|depth| row.depth <= depth) {
-            whole = None;
-        }
         above.truncate(row.depth);
         row.positions = letters(&row.name, typed);
-        let stays = touched.contains(&row.path);
-        let shown = !row.positions.is_empty() || whole.is_some() || stays;
+        let shown = !row.positions.is_empty();
         if shown {
             for (folder, there) in above.iter_mut().filter(|(_, there)| !there) {
                 out.push(folder.clone());
                 *there = true;
             }
             out.push(row.clone());
-        }
-        if stays && row.open && whole.is_none() {
-            whole = Some(row.depth);
         }
         above.push((row, shown));
     }
@@ -1286,6 +1292,9 @@ impl Render for FileTree {
                             } else {
                                 this.open_file(&r.path, true, window, cx);
                             }
+                            if !this.typed.is_empty() {
+                                this.end_search(cx);
+                            }
                         }
                     }))
                     .on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
@@ -1306,6 +1315,9 @@ impl Render for FileTree {
                             && !r.open
                         {
                             this.toggle(&r.path, cx);
+                            if !this.typed.is_empty() {
+                                this.end_search(cx);
+                            }
                         }
                     }))
                     .on_action(cx.listener(|this, _: &FilterSidebar, window, cx| this.filter.update(cx, |i, cx| i.focus(window, cx))))
@@ -1348,6 +1360,8 @@ impl Render for FileTree {
                         let dest = Self::folder_of(this.cursor_row().as_ref());
                         this.paste(dest, window, cx);
                     }))
+                    // A press anywhere else, an item of a row's menu included, ends the search too.
+                    .when(!self.typed.is_empty(), |el| el.on_mouse_down_out(cx.listener(|this, _, _, cx| this.end_search(cx))))
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -1395,11 +1409,8 @@ impl Render for FileTree {
                                         .child(Icon::new(IconName::Close).size(u(12.)))
                                         .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Show everything (Esc)").build(window, cx))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.typed.clear();
-                                            this.touched.clear();
-                                            this.rebuild(cx);
+                                            this.end_search(cx);
                                             window.focus(&this.focus_handle, cx);
-                                            cx.notify();
                                         })),
                                 ),
                         )
@@ -1412,7 +1423,6 @@ impl Render for FileTree {
 #[cfg(test)]
 mod tests {
     use super::{Row, best_match, letters, narrow, scratch_rows, shared_status};
-    use std::collections::HashSet;
 
     fn row(path: &str, open: Option<bool>) -> Row {
         Row {
@@ -1449,25 +1459,17 @@ mod tests {
 
     #[test]
     fn typing_leaves_the_rows_on_screen_that_have_it_and_their_folders() {
-        let none = HashSet::new();
-        let rows = narrow(tree(), "sys", &none);
+        let rows = narrow(tree(), "sys");
         assert_eq!(paths(&rows), ["database", "database/seeders", "database/seeders/SystemSeeder.php", "system"]);
         // The best match is the one that starts with it, and the folders on the way are not matches.
         assert!(rows[0].positions.is_empty());
         assert_eq!(best_match(&rows, "sys"), Some(2));
-        assert_eq!(paths(&narrow(tree(), "system", &none)).last(), Some(&"system"));
-        assert_eq!(best_match(&narrow(tree(), "system", &none), "system"), Some(3));
-        assert_eq!(paths(&narrow(tree(), "stor", &none)), ["storage"]);
-        assert!(narrow(tree(), "nothing", &none).is_empty());
+        assert_eq!(paths(&narrow(tree(), "system")).last(), Some(&"system"));
+        assert_eq!(best_match(&narrow(tree(), "system"), "system"), Some(3));
+        assert_eq!(paths(&narrow(tree(), "stor")), ["storage"]);
+        assert!(narrow(tree(), "nothing").is_empty());
         // An open folder that matches does not bring what is in it.
-        assert_eq!(paths(&narrow(tree(), "database", &none)), ["database"]);
-    }
-
-    #[test]
-    fn a_folder_opened_while_narrowed_shows_all_of_it() {
-        let touched = HashSet::from(["database".to_string()]);
-        let rows = narrow(tree(), "data", &touched);
-        assert_eq!(paths(&rows), ["database", "database/factories", "database/seeders", "database/seeders/SystemSeeder.php", "database/schema"]);
+        assert_eq!(paths(&narrow(tree(), "database")), ["database"]);
     }
 
     #[test]
@@ -1489,7 +1491,7 @@ mod tests {
         assert_eq!(rows.len(), tree().len() + 3);
         assert_eq!(rows.last().unwrap().depth, 1);
         // They narrow like the rest.
-        assert_eq!(narrow(rows, "b.md", &HashSet::new()).len(), 2);
+        assert_eq!(narrow(rows, "b.md").len(), 2);
     }
 
     #[test]

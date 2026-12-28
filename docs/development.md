@@ -167,7 +167,7 @@ The filter box narrows the tree in place rather than listing files flat, which i
 
 ### Typing over the tree
 
-In the GPUI app, typing with the tree focused narrows the rows that are on screen to the ones with that in their name, plus the folders they are in (`narrow` in `src/file_tree.rs`). A shut folder only answers for its own name; nothing is read. A folder opened while narrowed shows everything in it, and the next letter starts a new search. Backspace, Esc or the ✕ on the chip bring the rest back. The search box above is the other one: it looks through the whole repository.
+In the GPUI app, typing with the tree focused narrows the rows that are on screen to the ones with that in their name, plus the folders they are in (`narrow` in `src/file_tree.rs`). A shut folder only answers for its own name; nothing is read. Picking a row (a click, ↵, opening a folder) ends it and leaves that row selected in the whole tree, as do Esc, the ✕ on the chip and a click anywhere else; ⌘ and ⇧ clicks go on picking. The search box above is the other one: it looks through the whole repository.
 
 ### Scratch files
 
