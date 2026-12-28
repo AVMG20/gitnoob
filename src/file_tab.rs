@@ -36,6 +36,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileSpec {
     Work { path: String },
+    /// A scratch file by name (`scratch.rs`): the editor alone, no Diff, no git.
+    Scratch { path: String },
     Commit { oid: String, path: String },
 }
 
@@ -43,12 +45,13 @@ impl FileSpec {
     pub fn key(&self) -> String {
         match self {
             FileSpec::Work { path } => format!("work:{path}"),
+            FileSpec::Scratch { path } => format!("scratch:{path}"),
             FileSpec::Commit { oid, path } => format!("{oid}:{path}"),
         }
     }
     pub fn path(&self) -> &str {
         match self {
-            FileSpec::Work { path } | FileSpec::Commit { path, .. } => path,
+            FileSpec::Work { path } | FileSpec::Scratch { path } | FileSpec::Commit { path, .. } => path,
         }
     }
 }
@@ -144,6 +147,7 @@ impl FileTab {
             }
         })];
         let as_file = prefers_file(&spec, cx);
+        let scratch = matches!(spec, FileSpec::Scratch { .. });
         let mut this = Self {
             project,
             spec,
@@ -156,7 +160,7 @@ impl FileTab {
             image: None,
             image_diff: None,
             had_changes: false,
-            blame: crate::shell_store::get(cx).blame,
+            blame: crate::shell_store::get(cx).blame && !scratch,
             history: None,
             pending_line: opts.line,
             svg_source: false,
@@ -195,12 +199,18 @@ impl FileTab {
         }
     }
 
+    pub fn is_scratch(&self) -> bool {
+        matches!(self.spec, FileSpec::Scratch { .. })
+    }
+
     pub fn is_dependency(&self) -> bool {
-        self.path().starts_with('~') || self.path().starts_with("vendor/") || self.path().contains("/node_modules/") || self.path().starts_with("node_modules/")
+        !self.is_scratch() && (self.path().starts_with('~') || self.path().starts_with("vendor/") || self.path().contains("/node_modules/") || self.path().starts_with("node_modules/"))
     }
 
     pub fn icon_name(&self) -> &'static str {
-        if crate::editor_lang::is_image(self.path()) {
+        if self.is_scratch() {
+            "file-pen"
+        } else if crate::editor_lang::is_image(self.path()) {
             "image"
         } else {
             match crate::editor_lang::for_path(self.path()) {
@@ -278,6 +288,10 @@ impl FileTab {
 
     fn status(&self, cx: &App) -> FileStatus {
         let mut st = FileStatus::default();
+        // A scratch may be called what a file of the repository is.
+        if self.is_scratch() {
+            return st;
+        }
         let Some(s) = self.project.read(cx).status.clone() else { return st };
         let path = self.path();
         if let Some(e) = s.staged.iter().find(|e| e.path == path) {
@@ -377,7 +391,7 @@ impl FileTab {
             }
         }
         // "Blame" from a menu turns the shared setting on: an open tab follows it too.
-        if crate::shell_store::get(cx).blame && !self.blame && mode == Mode::File {
+        if crate::shell_store::get(cx).blame && !self.blame && !self.is_scratch() && mode == Mode::File {
             self.toggle_blame(window, cx);
         }
     }
@@ -402,7 +416,7 @@ impl FileTab {
     }
 
     fn image_mode(&self) -> bool {
-        crate::editor_lang::is_image(self.path()) && !self.svg_source
+        crate::editor_lang::is_image(self.path()) && !self.svg_source && !self.is_scratch()
     }
 
     fn ensure_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,10 +433,12 @@ impl FileTab {
                     self.image_diff = Some(cx.new(|cx| ImageDiff::new(project, path, staged, commit, window, cx)));
                 }
             }
+            // Nothing to compare a scratch with.
+            Mode::Diff if self.is_scratch() => {}
             Mode::Diff => {
                 if self.diff.is_none() {
                     let source = match &self.spec {
-                        FileSpec::Work { path } => DiffSource::Work { path: path.clone(), staged: self.staged },
+                        FileSpec::Work { path } | FileSpec::Scratch { path } => DiffSource::Work { path: path.clone(), staged: self.staged },
                         FileSpec::Commit { oid, path } => DiffSource::Commit { oid: oid.clone(), path: path.clone() },
                     };
                     let project = self.project.clone();
@@ -459,6 +475,7 @@ impl FileTab {
                 if self.editor.is_none() {
                     let source = match &self.spec {
                         FileSpec::Work { path } => Source::Work { path: path.clone() },
+                        FileSpec::Scratch { path } => Source::Scratch { path: path.clone() },
                         FileSpec::Commit { oid, path } => Source::Commit { oid: oid.clone(), path: path.clone() },
                     };
                     let project = self.project.clone();
@@ -493,6 +510,9 @@ impl FileTab {
 
     /// Diff to File and back. False when there is no diff to go to (an unchanged file).
     fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_scratch() {
+            return false;
+        }
         let next = if self.mode == Mode::Diff { Mode::File } else { Mode::Diff };
         if next == Mode::Diff && matches!(self.spec, FileSpec::Work { .. }) && !self.status(cx).changed() {
             return false;
@@ -522,6 +542,9 @@ impl FileTab {
     }
 
     fn toggle_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_scratch() {
+            return;
+        }
         self.blame = !self.blame;
         let on = self.blame;
         crate::shell_store::update(cx, |s| s.blame = on);
@@ -591,6 +614,7 @@ impl FileTab {
     pub fn arrow(&mut self, by: isize, cx: &mut Context<Self>) {
         match &self.spec {
             FileSpec::Work { .. } => self.walk(by, cx),
+            FileSpec::Scratch { .. } => {}
             FileSpec::Commit { oid, path } => {
                 let ev = ProjectEvent::StepCommitFile { oid: oid.clone(), path: path.clone(), delta: by };
                 self.project.update(cx, |_, cx| cx.emit(ev));
@@ -606,8 +630,9 @@ impl FileTab {
         let is_work = matches!(self.spec, FileSpec::Work { .. });
         let dependency = self.is_dependency();
         let modes = !is_work || st.changed();
-        let image = crate::editor_lang::is_image(&path);
-        let svg = path.to_ascii_lowercase().ends_with(".svg");
+        let scratch = self.is_scratch();
+        let image = !scratch && crate::editor_lang::is_image(&path);
+        let svg = !scratch && path.to_ascii_lowercase().ends_with(".svg");
         let (folders, name) = match path.rsplit_once('/') {
             Some((f, n)) => (f.split('/').map(|s| s.to_string()).collect::<Vec<_>>(), n.to_string()),
             None => (Vec::new(), path.clone()),
@@ -765,6 +790,7 @@ impl FileTab {
                     .when(!tight, |d| d.child(crumbs))
                     .child(div().min_w(u(60.)).flex_shrink(1.).when(!tight && !folders.is_empty(), |d| d.pl(u(3.))).truncate().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).child(name)),
             )
+            .when(scratch && !tight, |d| d.child(div().id("scratch-badge").flex_none().text_size(u(12.)).text_color(c.muted).child("scratch").tooltip(|window, cx| Tooltip::new("In no repository: every project shows the same scratch files").build(window, cx))))
             .when_some(badge.filter(|_| !tight), |d, text| d.child(div().flex_none().text_size(u(12.)).text_color(c.muted).child(text)))
             .when(readonly_badge.is_some() && !dependency && !tight, |d| d.child(div().flex_none().text_size(u(12.)).text_color(c.muted).child("read-only")))
             .when_some(self.commit_short(), |d, short| d.child(div().flex_none().font_family(crate::diff_style::code_font(cx)).text_size(u(12.)).text_color(c.muted).child(short)))
@@ -864,16 +890,18 @@ impl FileTab {
                         })),
                 )
             })
-            .child({
+            .when(!scratch, |d| {
                 let weak = weak.clone();
-                crate::shell_widgets::segmented("mode", &["Diff", "File"], mode_ix, move |ix, window, cx| {
-                    weak.update(cx, |this, cx| this.choose_mode(if ix == 0 { Mode::Diff } else { Mode::File }, window, cx)).ok();
-                }, cx)
-                .h(u(28.))
-                .when(!modes, |d| d.opacity(0.5))
+                d.child(
+                    crate::shell_widgets::segmented("mode", &["Diff", "File"], mode_ix, move |ix, window, cx| {
+                        weak.update(cx, |this, cx| this.choose_mode(if ix == 0 { Mode::Diff } else { Mode::File }, window, cx)).ok();
+                    }, cx)
+                    .h(u(28.))
+                    .when(!modes, |d| d.opacity(0.5)),
+                )
             })
             .children(self.action_buttons(&st, tight, cx))
-            .when(!tight, |d| {
+            .when(!tight && !scratch, |d| {
                 d.child(
                     crate::shell_widgets::icon_button("blame", icon("users"))
                         .selected(blame)
@@ -881,8 +909,8 @@ impl FileTab {
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_blame(window, cx))),
                 )
             })
-            .child(self.history_button(cx))
-            .child(self.more_menu(tight.then_some((self.mode == Mode::Diff && !image && can_split, split, blame)), &st, cx))
+            .when(!scratch, |d| d.child(self.history_button(cx)))
+            .child(self.more_menu((tight && !scratch).then_some((self.mode == Mode::Diff && !image && can_split, split, blame)), &st, cx))
     }
 
     fn action_buttons(&self, st: &FileStatus, tight: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -891,6 +919,7 @@ impl FileTab {
             return out;
         }
         match &self.spec {
+            FileSpec::Scratch { .. } => {}
             FileSpec::Commit { path, .. } => {
                 let path = path.clone();
                 out.push(
@@ -976,6 +1005,7 @@ impl FileTab {
 
         let project = self.project.clone();
         let is_work = matches!(self.spec, FileSpec::Work { .. });
+        let scratch = self.is_scratch();
         let weak = cx.entity().downgrade();
         // The editor's indentation, when the file can be edited here.
         let indent = self.editor.as_ref().filter(|_| self.mode == Mode::File).filter(|e| e.read(cx).loaded && e.read(cx).save_state != SaveState::ReadOnly).map(|e| {
@@ -1052,6 +1082,9 @@ impl FileTab {
                     })
                     .separator();
             }
+            if scratch {
+                return scratch_menu(menu, &path, true);
+            }
             menu = menu
                 .item(item("Copy path").icon(IconName::Copy).on_click(move |_, _, cx| {
                     let abs = r1.read(cx).root.join(&p1).to_string_lossy().into_owned();
@@ -1084,6 +1117,27 @@ impl FileTab {
             menu
         })
     }
+}
+
+/// What can be done to a scratch file: the ⋯ menu's and the Files tree's items. `find` adds
+/// showing it in the tree.
+pub fn scratch_menu(menu: PopupMenu, name: &str, find: bool) -> PopupMenu {
+    use crate::shell_menu::item;
+    let (n1, n2, n3, n4, n5) = (name.to_string(), name.to_string(), name.to_string(), name.to_string(), name.to_string());
+    let menu = if find {
+        menu.item(item("Reveal in Files").icon(icon("folder-tree")).on_click(move |_, _, cx| {
+            if let Some(p) = crate::app::active_project(cx) {
+                p.update(cx, |_, cx| cx.emit(ProjectEvent::RevealInFiles(crate::scratch::row_path(&n1))));
+            }
+        }))
+    } else {
+        menu
+    };
+    menu.item(item("Copy full path").icon(IconName::Copy).on_click(move |_, _, cx| crate::graph_util::copy(crate::scratch::full_path(&n2, cx).to_string_lossy().into_owned(), cx)))
+        .item(item(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in file manager" }).icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&crate::scratch::full_path(&n3, cx))))
+        .separator()
+        .item(item("Rename…").icon(icon("pencil")).on_click(move |_, window, cx| crate::scratch::rename_dialog(n4.clone(), window, cx)))
+        .item(item("Delete…").icon(icon("trash-2")).danger().on_click(move |_, window, cx| crate::scratch::delete_dialog(vec![n5.clone()], window, cx)))
 }
 
 /// "Spaces: 4" / "Tabs" as the ⋯ menu names an indentation.

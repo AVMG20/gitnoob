@@ -35,6 +35,7 @@ pub mod remote;
 pub mod review;
 pub mod rewrite;
 pub mod rustnav;
+pub mod scratch;
 pub mod search;
 pub mod sign;
 pub mod ssh;

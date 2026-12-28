@@ -85,6 +85,7 @@ actions!(
         SearchSymbols,
         RecentFiles,
         RevealActiveFile,
+        NewScratch,
         // work agent's views (dispatched to the focused view)
         CommitAndPush,
         FocusCommitMessage,
@@ -176,6 +177,8 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Find File…", SearchFiles),
             MenuItem::action("Find Symbol…", SearchSymbols),
             MenuItem::action("Recent Files…", RecentFiles),
+            MenuItem::separator(),
+            MenuItem::action("New Scratch File…", NewScratch),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseProjectOrTab),
             MenuItem::action("Close Project", CloseProject),

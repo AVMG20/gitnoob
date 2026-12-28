@@ -45,6 +45,7 @@ pub const ACTIONS: &[FindAction] = &[
     FindAction { id: "stash", label: "Stash everything", keywords: "save changes shelve", icon: "archive", shortcut: "stash.push", repo: true },
     FindAction { id: "search", label: "Search in files…", keywords: "grep find text", icon: "text-search", shortcut: "search.text", repo: true },
     FindAction { id: "file", label: "Find a file…", keywords: "open file name", icon: "file-search", shortcut: "search.files", repo: true },
+    FindAction { id: "scratch", label: "New scratch file…", keywords: "note snippet json temporary", icon: "file-pen", shortcut: "scratch.new", repo: true },
     FindAction { id: "open", label: "Open a repository…", keywords: "folder project", icon: "folder-open", shortcut: "project.open", repo: false },
     FindAction { id: "clone", label: "Clone a repository…", keywords: "download project", icon: "download", shortcut: "", repo: false },
     FindAction { id: "log", label: "Git activity", keywords: "log commands history ran", icon: "terminal", shortcut: "repo.log", repo: false },

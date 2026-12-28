@@ -229,6 +229,10 @@ impl Center {
                 let item = CenterItem::CommitFile { oid: oid.clone(), path: path.clone(), diff, keep: false };
                 self.open_file(FileSpec::Commit { oid, path }, OpenOpts { diff, staged: false, line: None, keep, jump: false }, item, window, cx)
             }
+            CenterItem::Scratch { name, keep } => {
+                let item = CenterItem::Scratch { name: name.clone(), keep: false };
+                self.open_file(FileSpec::Scratch { path: name }, OpenOpts { keep, ..Default::default() }, item, window, cx)
+            }
             CenterItem::Conflict { path } => {
                 let project = self.project.clone();
                 self.open_other(format!("conflict:{path}"), item, window, cx, move |window, cx| {
@@ -474,6 +478,40 @@ impl Center {
         cx.notify();
     }
 
+    /// Scratch files renamed (`Some(new name)`) or deleted (`None`): their tabs follow or close, and
+    /// back and forward stop leading to the old name. One holding edits that are not on disk stays.
+    /// `front`: this is the project on screen, so a tab replaced while showing takes the keys.
+    pub fn follow_scratches(&mut self, moves: &[(String, Option<String>)], front: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for (from, to) in moves {
+            let old = FileSpec::Scratch { path: from.clone() }.key();
+            if let Some(i) = self.find(&old) {
+                if self.tabs[i].dirty(cx) {
+                    continue;
+                }
+                match to {
+                    None => self.close_quietly(i, window, cx),
+                    Some(to) => {
+                        let spec = FileSpec::Scratch { path: to.clone() };
+                        let key = spec.key();
+                        let project = self.project.clone();
+                        let view = TabView::File(cx.new(|cx| FileTab::new(project, spec, OpenOpts { keep: true, ..Default::default() }, window, cx)));
+                        let subs = self.subscribe_view(&view, key.clone(), window, cx);
+                        let item = CenterItem::Scratch { name: to.clone(), keep: false };
+                        let preview = self.tabs[i].preview;
+                        self.tabs[i] = Tab { key, item, view, preview, jumped: false, _subs: subs };
+                        if front && self.active == Some(i) {
+                            self.activate(Some(i), window, cx);
+                        }
+                    }
+                }
+            }
+            let gone = |p: &Place| matches!(p, Place::Tab { key, .. } if *key == old);
+            self.back.retain(|p| !gone(p));
+            self.forward.retain(|p| !gone(p));
+        }
+        cx.notify();
+    }
+
     /// A save started by `flush_all` is still running.
     pub fn saving(&self, cx: &App) -> bool {
         self.tabs.iter().any(|t| matches!(&t.view, TabView::File(v) if v.read(cx).is_saving(cx)))
@@ -525,6 +563,9 @@ impl Center {
     /// to whatever has the focus (the graph, a list).
     pub fn arrow(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let Some(TabView::File(v)) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.view) else { return false };
+        if v.read(cx).is_scratch() {
+            return false;
+        }
         v.clone().update(cx, |v, cx| v.arrow(by, cx));
         true
     }
@@ -647,6 +688,9 @@ impl Center {
             if let Some(a) = &at {
                 tip.push_str(&format!(" at {a}"));
             }
+            if matches!(tab.item, CenterItem::Scratch { .. }) {
+                tip.push_str(" (scratch file, in every project)");
+            }
             if dependency {
                 tip.push_str(" (dependency, read-only)");
             }
@@ -720,14 +764,14 @@ impl Center {
                 .context_menu(move |menu, _, cx| {
                     use crate::shell_menu::item;
                     let Some(this) = weak.upgrade() else { return menu };
-                    let (n, preview, path, is_file) = {
+                    let (n, preview, path, is_file, scratch) = {
                         let t = this.read(cx);
                         let tab = &t.tabs[ix.min(t.tabs.len().saturating_sub(1))];
                         let path = match &tab.view {
                             TabView::File(v) => Some(v.read(cx).path().to_string()),
                             _ => None,
                         };
-                        (t.tabs.len(), tab.preview, path.clone(), path.is_some())
+                        (t.tabs.len(), tab.preview, path.clone(), path.is_some(), matches!(tab.item, CenterItem::Scratch { .. }))
                     };
                     let (w1, w2, w3, w4, w5) = (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
                     let mut menu = crate::shell_menu::menu(menu)
@@ -752,7 +796,9 @@ impl Center {
                             .ok();
                         }));
                     }
-                    if is_file {
+                    if scratch {
+                        menu = crate::file_tab::scratch_menu(menu.separator(), &path.unwrap_or_default(), true);
+                    } else if is_file {
                         let path = path.unwrap_or_default();
                         let p2 = path.clone();
                         menu = menu

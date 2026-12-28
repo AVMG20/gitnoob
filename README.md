@@ -35,6 +35,7 @@ So I started building my own. This is it. It's the tool I use for my own work no
 - Profiles: switch commit identity, forge token, and SSH key together. Tokens live in your OS keychain
 - Every action logs the git command it ran. You can also type your own
 - Multiple repos open as tabs
+- Scratch files for loose JSON and snippets, shared by every repo
 - Optional AI commit messages and conflict resolution through OpenRouter. Off unless you add a key
 
 Reads go through libgit2. Writes go through your own `git` binary, so hooks, signing, SSH agent, and credential helpers keep working.

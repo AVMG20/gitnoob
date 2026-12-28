@@ -23,6 +23,8 @@ pub enum CenterItem {
     /// definition, a usages row, a search result. Opens as a preview that Back closes again while
     /// it is untouched (docs/development.md "Tabs and history"). Added by the work agent.
     Jump { path: String, line: Option<u32> },
+    /// A scratch file (`scratch.rs`), by name: the same file from every project.
+    Scratch { name: String, keep: bool },
 }
 
 /// A notice for the user, shown as a toast by the window (`app.rs`).

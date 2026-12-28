@@ -165,6 +165,16 @@ The tree does not follow the tab on screen, as PhpStorm does not by default: ope
 
 The filter box narrows the tree in place rather than listing files flat, which is what the ⌘⇧N window is for. `find_files` gives up to 300 matches and the tree shows each inside its folders, all of them open, the matched letters marked in whichever part of the path they fell in. It leaves the tree's own open folders alone. ↑ and ↓ in the box walk the matched files, ↵ opens one and Esc clears the box; when a match was walked to or opened, the tree then shows that file where it lives, and otherwise it comes back as it was. The speed search, typing with the tree focused, is a different thing and only looks at the rows on screen.
 
+### Typing over the tree
+
+In the GPUI app, typing with the tree focused narrows the rows that are on screen to the ones with that in their name, plus the folders they are in (`narrow` in `src/file_tree.rs`). A shut folder only answers for its own name; nothing is read. A folder opened while narrowed shows everything in it, and the next letter starts a new search. Backspace, Esc or the ✕ on the chip bring the rest back. The search box above is the other one: it looks through the whole repository.
+
+### Scratch files
+
+Notes and snippets that belong to no repository. They sit in one flat folder, `scratches/` next to `config.json`, and every project shows the same ones in the Scratches folder under its own files. `crates/core/src/scratch.rs` does the disk work and `src/scratch.rs` holds the one list all trees share. When an editor saves a scratch it says so there, so the same file open in another project's tab reads it again. Tree rows for scratches have paths starting with a NUL (`scratch::ROOT`), which no file can have; anything that hands tree paths to git has to leave those out (`selected_files`).
+
+⌘N makes one: pick a kind, or type a name with an ending.
+
 ### Changing files from the tree
 
 The tree makes, renames, moves, copies and deletes files (`fileops.rs` underneath, `useFileOps.ts` on the window's side). New file and New folder put a name box in the tree as the first row of the folder; a name with slashes (`Http/Controllers/Home.php`) makes the folders on the way, and a new file opens in the editor. F2 or Rename… puts the box on the row itself, with the name picked out and the extension left. Enter or leaving the box acts on it, Esc drops it, and a refusal (the name is taken) brings the box back with what was typed.

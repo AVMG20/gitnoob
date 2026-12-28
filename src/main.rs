@@ -45,6 +45,7 @@ mod rewrite_dialogs;
 mod row_pinned;
 mod review_ui;
 mod right_panel;
+mod scratch;
 mod screenshot;
 mod search_view;
 mod settings_view;
@@ -75,6 +76,7 @@ fn main() {
         shell_store::init(cx);
         theme::init(cx);
         shell_toasts::init(cx);
+        scratch::init(cx);
         actions::init(cx);
         app::init(cx);
 

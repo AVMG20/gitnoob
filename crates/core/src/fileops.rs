@@ -32,7 +32,7 @@ const IMPORT_LIMIT: usize = 100 * 1024 * 1024;
 
 /// The parts of a relative path, refused unless every one is a plain name and
 /// none is `.git`.
-fn parts(relative: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parts(relative: &str) -> Result<Vec<String>, String> {
     if relative.starts_with(['/', '\\']) || Path::new(relative).is_absolute() {
         return Err(format!("{relative} is not inside the work tree"));
     }
@@ -501,7 +501,7 @@ pub fn delete(state: &AppState, paths: &[String], to_trash: bool) -> Result<Stri
     })
 }
 
-fn to_the_trash(fulls: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn to_the_trash(fulls: &[PathBuf]) -> Result<(), String> {
     #[allow(unused_mut)]
     let mut context = trash::TrashContext::default();
     // The Finder way plays the sound and asks for permission to script the

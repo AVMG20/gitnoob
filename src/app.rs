@@ -40,7 +40,7 @@ impl Global for Shell {}
 /// Contexts whose ↑ ↓ are their own even with a file open: anything being typed in (the editor's
 /// caret, a field), and anything open on top (a dialog, a menu, a picker).
 const ARROWS_TAKEN_BY: &[&str] = &[
-    "Input", "FileEditor", "NumberInput", "TimeField", "Dialog", "Sheet", "Popover", "PopupMenu", "Select", "Combobox", "Command", "List", "ColorPicker", "AppMenuBar", "UsagesPopup", "SettingsHost",
+    "Input", "FileEditor", "NumberInput", "TimeField", "Dialog", "Sheet", "Popover", "PopupMenu", "Select", "Combobox", "Command", "List", "ColorPicker", "AppMenuBar", "UsagesPopup", "SettingsHost", "FileTreeFilter",
 ];
 
 /// ↑ ↓ walk the changed files while a file tab is in front: always in Diff, and in File mode
@@ -233,6 +233,13 @@ pub fn init(cx: &mut App) {
     route::<SearchText>(cx, |this, w, cx| this.open_search(SearchMode::Text, w, cx));
     route::<SearchFiles>(cx, |this, w, cx| this.open_search(SearchMode::Files, w, cx));
     route::<SearchSymbols>(cx, |this, w, cx| this.open_search(SearchMode::Symbols, w, cx));
+    route::<NewScratch>(cx, |this, w, cx| {
+        if this.active_project().is_some() {
+            this.toggle_picker(PickerMode::Scratch, w, cx)
+        } else {
+            shell_toasts::info(cx, "Open a repository first")
+        }
+    });
     route::<RecentFiles>(cx, |this, w, cx| this.toggle_picker(PickerMode::RecentFiles, w, cx));
 }
 

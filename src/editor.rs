@@ -41,6 +41,8 @@ fn bind_keys(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Work { path: String },
+    /// A scratch file (`scratch.rs`): edited and saved like a work file, with no git behind it.
+    Scratch { path: String },
     Commit { oid: String, path: String },
     /// A pull / merge request's file at its head: the local commit when it is here, else the
     /// forge's copy (`number` 0 never asks the forge). Its bars come from the review's patch.
@@ -50,7 +52,7 @@ pub enum Source {
 impl Source {
     pub fn path(&self) -> &str {
         match self {
-            Source::Work { path } | Source::Commit { path, .. } | Source::Review { path, .. } => path,
+            Source::Work { path } | Source::Scratch { path } | Source::Commit { path, .. } | Source::Review { path, .. } => path,
         }
     }
 }
@@ -161,7 +163,7 @@ impl FileEditor {
         bind_keys(cx);
         crate::editor_lang::init();
         let lang = crate::editor_lang::for_path(source.path());
-        let readonly = !matches!(source, Source::Work { .. });
+        let readonly = !matches!(source, Source::Work { .. } | Source::Scratch { .. });
         let state = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .language(lang)
@@ -186,8 +188,20 @@ impl FileEditor {
                         b.update(cx, |b, cx| b.reload(cx));
                     }
                 }
+                if r.status && matches!(this.source, Source::Scratch { .. }) {
+                    this.check_disk(window, cx);
+                }
             }
         }));
+        if let Source::Scratch { path } = &source {
+            // Saved from another project's tab: the same file.
+            let name = path.clone();
+            subs.push(cx.subscribe_in(&crate::scratch::entity(cx), window, move |this, _, ev: &crate::scratch::Saved, window, cx| {
+                if ev.name == name {
+                    this.check_disk(window, cx);
+                }
+            }));
+        }
         let focus = state.read(cx).focus_handle(cx);
         subs.push(cx.on_blur(&focus, window, |this, _, cx| this.save_soon(Duration::ZERO, cx)));
         let mut this = Self {
@@ -234,7 +248,10 @@ impl FileEditor {
             unused_seq: 0,
             _subs: subs,
         };
-        code_nav::install(&this.state, this.project.clone(), this.source.path().to_string(), readonly, cx.entity().downgrade(), cx);
+        // A scratch is in no project, so its names lead nowhere.
+        if !matches!(this.source, Source::Scratch { .. }) {
+            code_nav::install(&this.state, this.project.clone(), this.source.path().to_string(), readonly, cx.entity().downgrade(), cx);
+        }
         this.load(window, cx);
         this
     }
@@ -263,9 +280,13 @@ impl FileEditor {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.source.clone();
         let task = self.project.read(cx).call(cx, move |s| {
-            let ec = gitnoob_core::commands::indent_config(s, source.path().to_string()).unwrap_or_default();
+            let ec = match &source {
+                Source::Scratch { .. } => Default::default(),
+                _ => gitnoob_core::commands::indent_config(s, source.path().to_string()).unwrap_or_default(),
+            };
             let read = match &source {
                 Source::Work { path } => gitnoob_core::edit::read_file(s, path),
+                Source::Scratch { path } => gitnoob_core::scratch::read(s, path),
                 Source::Commit { oid, path } => gitnoob_core::diff::file_text(s, path, Some(oid), false).map(|text| FileRead { text, readonly: Some("commit".into()), eol: "lf".into(), ..Default::default() }),
                 Source::Review { number, oid, path } => review_text(s, *number, oid, path).map(|text| FileRead { text, readonly: Some("commit".into()), eol: "lf".into(), ..Default::default() }),
             };
@@ -597,7 +618,9 @@ impl FileEditor {
         if self.saving || self.save_state != SaveState::Unsaved {
             return;
         }
-        let Source::Work { path } = self.source.clone() else { return };
+        let (Source::Work { path } | Source::Scratch { path }) = self.source.clone() else { return };
+        let scratch = matches!(self.source, Source::Scratch { .. }).then(|| path.clone());
+        let in_scratches = scratch.is_some();
         let rope = self.state.read(cx).text().clone();
         let expected = self.base_hash.clone();
         let shape = if self.missing { self.read.as_ref().map(|r| (r.eol == "crlf", r.bom)) } else { None };
@@ -605,7 +628,10 @@ impl FileEditor {
         self.disk_seq += 1;
         self.save_state = SaveState::Saving;
         cx.emit(EditorEvent::Changed);
-        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::edit::write_file(s, &path, &rope.to_string(), expected.as_deref(), shape).map(|h| (h, rope)));
+        let task = self.project.read(cx).call(cx, move |s| {
+            let write = if in_scratches { gitnoob_core::scratch::write } else { gitnoob_core::edit::write_file };
+            write(s, &path, &rope.to_string(), expected.as_deref(), shape).map(|h| (h, rope))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -617,6 +643,9 @@ impl FileEditor {
                         this.missing = false;
                         this.base = rope;
                         this.save_error = None;
+                        if let Some(name) = scratch {
+                            crate::scratch::saved(name, cx);
+                        }
                         if *this.state.read(cx).text() == this.base {
                             this.save_state = SaveState::Saved;
                             this.load_unused(cx);
@@ -652,10 +681,11 @@ impl FileEditor {
         if self.saving || !self.loaded {
             return;
         }
-        let Source::Work { path } = self.source.clone() else { return };
+        let (Source::Work { path } | Source::Scratch { path }) = self.source.clone() else { return };
+        let read = if matches!(self.source, Source::Scratch { .. }) { gitnoob_core::scratch::read } else { gitnoob_core::edit::read_file };
         self.disk_seq += 1;
         let seq = self.disk_seq;
-        let task = self.project.read(cx).call(cx, move |s| gitnoob_core::edit::read_file(s, &path));
+        let task = self.project.read(cx).call(cx, move |s| read(s, &path));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(read) = task.await else { return };
             this.update_in(cx, |this, window, cx| {
@@ -703,7 +733,7 @@ impl FileEditor {
     /// "Changed on disk" → Compare: pick, difference by difference, then save the result over
     /// the disk's version.
     fn compare_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(disk), Source::Work { path }) = (self.disk.clone(), self.source.clone()) else { return };
+        let (Some(disk), Source::Work { path } | Source::Scratch { path }) = (self.disk.clone(), self.source.clone()) else { return };
         let mine = self.text(cx);
         let weak = cx.entity().downgrade();
         crate::conflict_dialogs::open_compare(
@@ -757,7 +787,7 @@ impl FileEditor {
             let diff = match &source {
                 Source::Work { path } => gitnoob_core::diff::head_file_diff(s, path),
                 Source::Commit { oid, path } => gitnoob_core::diff::commit_file_diff(s, oid, path),
-                Source::Review { .. } => return Ok(Vec::new()),
+                Source::Scratch { .. } | Source::Review { .. } => return Ok(Vec::new()),
             };
             diff.map(|d| changes_of(&d))
         });
@@ -1048,7 +1078,7 @@ impl FileEditor {
         if on {
             let at = match &self.source {
                 Source::Commit { oid, .. } | Source::Review { oid, .. } => Some(oid.clone()),
-                Source::Work { .. } => None,
+                Source::Work { .. } | Source::Scratch { .. } => None,
             };
             let col = cx.new(|cx| BlameColumn::new(self.project.clone(), self.path().to_string(), at, self.state.clone(), window, cx));
             let sub = cx.subscribe_in(&col, window, |this, _, ev: &BlameEvent, window, cx| match ev {

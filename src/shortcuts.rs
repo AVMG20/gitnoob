@@ -71,6 +71,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     sc!("search.symbols", "mod+alt+o", "Find a class, function or method", FILES, SearchSymbols),
     sc!("files.recent", "mod+e", "Recent files", FILES, RecentFiles),
     sc!("files.reveal", "mod+alt+l", "Show the open file in the Files tree", FILES, RevealActiveFile),
+    sc!("scratch.new", "mod+n", "New scratch file", FILES, NewScratch),
     sc!("file.line", "mod+g", "Go to line", FILES),
     sc!("file.jump", "mod+j", "Go to definition, or list the usages", FILES),
     sc!("file.mode", "mod+d", "Switch an open file between Diff and File", FILES),
@@ -300,5 +301,7 @@ mod tests {
         assert_eq!(to_gpui("mod+alt+ArrowRight").unwrap().ends_with("alt-right"), true);
         assert_eq!(to_gpui("alt+click"), None);
         assert_eq!(to_gpui("mod+/").unwrap().ends_with("-/"), true);
+        // The key PhpStorm has scratch files on, on a PC keyboard.
+        assert_eq!(to_gpui("mod+alt+shift+insert").unwrap().ends_with("alt-shift-insert"), true);
     }
 }

@@ -26,6 +26,8 @@ pub enum PickerMode {
     Projects,
     RecentFiles,
     Branches,
+    /// "New scratch file": what kind, or a name.
+    Scratch,
     Find,
 }
 
@@ -41,6 +43,8 @@ enum Item {
     Repo(PathBuf),
     File(String),
     Checkout(String),
+    /// A new scratch file by this name.
+    Scratch(String),
     /// ⌘K: a setting (opens settings there) or one of `finder::ACTIONS`.
     Setting(&'static str),
     Run(&'static str),
@@ -76,6 +80,7 @@ impl Picker {
             PickerMode::Projects => "Go to a repository…",
             PickerMode::RecentFiles => "Recent files…",
             PickerMode::Branches => "Check out a branch…",
+            PickerMode::Scratch => "A kind of file, or a name like orders.json",
             PickerMode::Find => "Find settings, repositories, branches…",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -254,6 +259,13 @@ impl Picker {
                 }
             }
             PickerMode::Branches => self.branches(q, cx, &mut out, 0),
+            PickerMode::Scratch => {
+                let last = crate::shell_store::get(cx).scratch_ext.clone();
+                for (i, (label, file, positions)) in crate::scratch::offers(q, &last).into_iter().enumerate() {
+                    let hint = if label.ends_with(&file) { "scratch file".to_string() } else { format!(".{}", file.rsplit('.').next().unwrap_or_default()) };
+                    out.push(Entry { item: Item::Scratch(file), icon: "file-pen", label: label.into(), positions, hint: Some(hint.into()), keys: None, score: -(i as i64) });
+                }
+            }
             PickerMode::Find => out = self.find(q, cx),
         }
         out.sort_by(|a, b| b.score.cmp(&a.score));
@@ -294,6 +306,12 @@ impl Picker {
                     ops::checkout(&p, name, cx);
                 }
             }
+            Item::Scratch(name) => {
+                cx.emit(PickerEvent::Dismiss);
+                if let Some(p) = project {
+                    crate::scratch::create(p, name, cx);
+                }
+            }
             Item::Setting(id) => {
                 cx.emit(PickerEvent::Dismiss);
                 crate::settings_view::open_at(id, window, cx);
@@ -316,6 +334,7 @@ impl Picker {
                     "stash" => Box::new(StashAll),
                     "search" => Box::new(SearchText),
                     "file" => Box::new(SearchFiles),
+                    "scratch" => Box::new(NewScratch),
                     "open" => Box::new(OpenRepository),
                     "clone" => Box::new(CloneRepository),
                     _ => Box::new(ToggleActivityLog),
@@ -380,6 +399,7 @@ impl Render for Picker {
             PickerMode::Projects => Some("Repositories"),
             PickerMode::RecentFiles => Some("Recent files"),
             PickerMode::Branches => Some("Check out"),
+            PickerMode::Scratch => Some("New scratch file"),
             PickerMode::Find => None,
         };
         v_flex()

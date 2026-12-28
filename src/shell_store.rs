@@ -28,6 +28,10 @@ pub struct UiState {
     /// Files tree: show ignored files, compact folders, file icons by type.
     pub tree_show_ignored: bool,
     pub tree_compact: bool,
+    /// The Scratches folder at the end of the Files tree is open (in every project).
+    pub scratches_open: bool,
+    /// The ending the last scratch was made with, offered first for the next.
+    pub scratch_ext: String,
     /// Search window toggles.
     pub search_case: bool,
     pub search_word: bool,
@@ -100,6 +104,8 @@ impl Default for UiState {
             hidden_branches: BTreeMap::new(),
             tree_show_ignored: true,
             tree_compact: true,
+            scratches_open: false,
+            scratch_ext: String::new(),
             search_case: false,
             search_word: false,
             search_regex: false,

@@ -2,10 +2,18 @@
 //! lazy tree, status colours, ignored files dimmed, new / rename / duplicate / move (drag onto a
 //! folder) / cut-copy-paste / trash / stop tracking / ignore, file and folder history, blame,
 //! files dropped in from the Finder, multi-select (⌘ / ⇧ click), filter, reveal.
+//!
+//! Two ways to find something. The box on top asks the core for any file of the repository. Typing
+//! with the tree focused narrows the rows that are on screen (`narrow`), and reads nothing.
+//!
+//! Below the repository's files is the Scratches folder (`scratch.rs`), the same in every project.
+//! Its rows have paths no file can have (`scratch::is_row`), and nothing that goes to git or the
+//! work tree may be handed one.
 use crate::actions::*;
 use crate::assets::Lucide;
 use crate::ops;
 use crate::project::{Project, ProjectEvent};
+use crate::scratch;
 use crate::shell_dialogs::{Prompt, confirm, copy, prompt};
 use crate::shell_menu;
 use crate::shell_store;
@@ -69,6 +77,10 @@ pub struct FileTree {
     query: String,
     found: Option<Vec<gitnoob_core::files::Found>>,
     generation: u64,
+    /// What was typed over the tree: only the rows on screen with it in their name show.
+    typed: String,
+    /// Folders opened or shut by hand since: they stay, with everything in them.
+    touched: HashSet<String>,
     /// The colour of each changed path and of every folder above one (see [`shared_status`]).
     status: HashMap<String, &'static str>,
     /// The status these colours were worked out from.
@@ -97,8 +109,14 @@ impl FileTree {
                     cx.notify();
                 }
             }),
+            cx.observe(&scratch::entity(cx), |this, _, cx| {
+                this.rebuild(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&filter, window, |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
+                    this.typed.clear();
+                    this.touched.clear();
                     this.query = input.read(cx).value().trim().to_string();
                     this.run_filter(cx);
                 }
@@ -125,6 +143,8 @@ impl FileTree {
             query: String::new(),
             found: None,
             generation: 0,
+            typed: String::new(),
+            touched: HashSet::new(),
             status: HashMap::new(),
             status_of: None,
             deleted: HashMap::new(),
@@ -243,6 +263,7 @@ impl FileTree {
             self.loading.remove(&d);
             self.load(&d, cx);
         }
+        scratch::reload(cx);
     }
 
     fn rebuild(&mut self, cx: &App) {
@@ -255,6 +276,13 @@ impl FileTree {
             }
         } else {
             self.walk("", 0, show_ignored, &mut rows);
+            // Not before the files above them are read, or they would jump down a moment later.
+            if self.children.contains_key("") {
+                scratch_rows(shell_store::get(cx).scratches_open, &scratch::entity(cx).read(cx).files, &mut rows);
+            }
+        }
+        if !self.typed.is_empty() {
+            rows = narrow(rows, &self.typed, &self.touched);
         }
         self.depths = Arc::new(rows.iter().map(|r| r.depth).collect());
         self.rows = Arc::new(rows);
@@ -334,7 +362,14 @@ impl FileTree {
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.open.remove(path) {
+        if !self.typed.is_empty() {
+            self.touched.insert(path.to_string());
+        }
+        if path == scratch::ROOT {
+            shell_store::update(cx, |s| s.scratches_open = !s.scratches_open);
+            // Every project's tree shows the folder, and they all watch the list.
+            scratch::entity(cx).update(cx, |_, cx| cx.notify());
+        } else if !self.open.remove(path) {
             self.open.insert(path.to_string());
             // Read again even when known: it may have changed while closed.
             self.load(path, cx);
@@ -348,8 +383,13 @@ impl FileTree {
         self.filter.update(cx, |i, cx| i.set_value("", window, cx));
         self.query.clear();
         self.found = None;
+        self.typed.clear();
+        self.touched.clear();
+        if scratch::is_row(path) && !shell_store::get(cx).scratches_open {
+            shell_store::update(cx, |s| s.scratches_open = true);
+        }
         let mut acc = String::new();
-        let parts: Vec<&str> = path.split('/').collect();
+        let parts: Vec<&str> = if scratch::is_row(path) { Vec::new() } else { path.split('/').collect() };
         for part in &parts[..parts.len().saturating_sub(1)] {
             if !acc.is_empty() {
                 acc.push('/');
@@ -371,6 +411,11 @@ impl FileTree {
     }
 
     fn open_file(&mut self, path: &str, keep: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = scratch::name_of(path) {
+            let name = name.to_string();
+            self.project.update(cx, |p, cx| p.open(CenterItem::Scratch { name, keep }, cx));
+            return;
+        }
         let root = self.project.read(cx).root.to_string_lossy().into_owned();
         shell_store::touch_recent_file(cx, &root, path);
         let path = path.to_string();
@@ -420,13 +465,80 @@ impl FileTree {
         let cur = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c));
         let next = match cur {
             None => 0,
-            Some(i) => (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
+            Some(i) => {
+                let last = self.rows.len() as isize - 1;
+                let step = |i: isize| (i + delta).clamp(0, last);
+                let mut next = step(i as isize);
+                // Past the folders that are only there to say where a match is.
+                while self.only_leads(next as usize) && step(next) != next {
+                    next = step(next);
+                }
+                if self.only_leads(next as usize) { i } else { next as usize }
+            }
         };
         let path = self.rows[next].path.clone();
         self.cursor = Some(path.clone());
         self.selected = [path].into_iter().collect();
         self.scroll.scroll_to_item(next, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    /// While typing: a folder that shows only because something in it matched.
+    fn only_leads(&self, ix: usize) -> bool {
+        !self.typed.is_empty() && self.touched.is_empty() && self.rows.get(ix).is_some_and(|r| r.positions.is_empty())
+    }
+
+    /// Typed over the tree. True when the key was one for it: a character adds to what is typed,
+    /// Backspace takes one off, Esc shows everything again.
+    fn type_over(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &ev.keystroke;
+        if k.modifiers.platform || k.modifiers.control {
+            return false;
+        }
+        match k.key.as_str() {
+            "escape" if !self.typed.is_empty() => self.typed.clear(),
+            "backspace" if !self.typed.is_empty() => {
+                self.typed.pop();
+            }
+            _ => {
+                let Some(ch) = k.key_char.as_deref().filter(|c| !c.is_empty() && !c.chars().any(char::is_control)) else { return false };
+                if self.typed.is_empty() && ch.trim().is_empty() {
+                    return false;
+                }
+                // A folder was opened out of the last search: what comes now is another one.
+                if !self.touched.is_empty() {
+                    self.typed.clear();
+                }
+                self.typed.push_str(ch);
+            }
+        }
+        self.touched.clear();
+        self.rebuild(cx);
+        if self.typed.is_empty() {
+            // Everything is back: the row the keyboard is on stays in view.
+            if let Some(ix) = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c)) {
+                self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            }
+        } else {
+            // On the best match, and nothing else selected: a key that acts on the selection must
+            // not reach a row that is not on screen.
+            let best = best_match(&self.rows, &self.typed);
+            self.cursor = best.map(|ix| self.rows[ix].path.clone());
+            self.anchor = self.cursor.clone();
+            self.selected = self.cursor.iter().cloned().collect();
+            self.scroll.scroll_to_item(best.unwrap_or(0), ScrollStrategy::Top);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The selected files and folders of the repository, scratches left out.
+    fn selected_files(&self) -> Vec<String> {
+        self.selected.iter().filter(|p| !scratch::is_row(p)).cloned().collect()
+    }
+
+    fn selected_scratches(&self) -> Vec<String> {
+        self.selected.iter().filter_map(|p| scratch::name_of(p)).map(str::to_string).collect()
     }
 
     fn cursor_row(&self) -> Option<Row> {
@@ -437,6 +549,7 @@ impl FileTree {
     /// The folder new things go into for `row` (itself when a folder, else its parent).
     fn folder_of(row: Option<&Row>) -> String {
         match row {
+            Some(r) if scratch::is_row(&r.path) => String::new(),
             Some(r) if r.dir => r.path.clone(),
             Some(r) => r.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(),
             None => String::new(),
@@ -445,7 +558,7 @@ impl FileTree {
 
     fn targets(&self, row: &Row) -> Vec<String> {
         if self.selected.contains(&row.path) && self.selected.len() > 1 {
-            self.selected.iter().cloned().collect()
+            self.selected_files()
         } else {
             vec![row.path.clone()]
         }
@@ -572,6 +685,9 @@ impl FileTree {
     fn build_menu(weak: WeakEntity<Self>, row: &Row, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         use shell_menu::item;
         let Some(this) = weak.upgrade() else { return menu };
+        if scratch::is_row(&row.path) {
+            return scratch_row_menu(this, row, menu, cx);
+        }
         let (project, targets, has_clip, root) = {
             let t = this.read(cx);
             (t.project.clone(), t.targets(row), t.clip.is_some(), t.project.read(cx).root.clone())
@@ -805,7 +921,7 @@ impl FileTree {
         if row.dir {
             el = el
                 .child(Icon::new(if row.open { IconName::ChevronDown } else { IconName::ChevronRight }).size(u(12.)).text_color(c.placeholder))
-                .child(Icon::new(Lucide(if row.open { "folder-open" } else { "folder" })).size(u(14.)).text_color(if row.ignored { c.placeholder } else { c.muted }));
+                .child(Icon::new(Lucide(if row.path == scratch::ROOT { "folder-pen" } else if row.open { "folder-open" } else { "folder" })).size(u(14.)).text_color(if row.ignored { c.placeholder } else { c.muted }));
         } else {
             el = el.child(div().w(u(12.)).flex_none()).child(crate::file_icons::element(&row.name, 14., icons && !row.ignored, c.placeholder));
         }
@@ -814,23 +930,54 @@ impl FileTree {
             .when(row.loading, |el| el.child(div().text_size(u(11.5)).text_color(c.placeholder).child("…")));
         let r = row.clone();
         el = el.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&r, ev, window, cx)));
+        let is_scratch = scratch::is_row(&row.path);
+        if row.path == scratch::ROOT {
+            el = el.border_t_1().border_color(c.border).child(
+                div()
+                    .id("new-scratch")
+                    .flex_none()
+                    .size(u(20.))
+                    .rounded(px(3.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(c.placeholder)
+                    .hover(|s| s.bg(c.selected).text_color(c.text))
+                    .child(Icon::new(IconName::Plus).size(u(13.)))
+                    .tooltip(|window, cx| {
+                        let keys = crate::shortcuts::hint("scratch.new", cx);
+                        gpui_component::tooltip::Tooltip::new(format!("New scratch file ({keys})")).build(window, cx)
+                    })
+                    .on_click(|_, window, cx| {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(NewScratch), cx);
+                    }),
+            );
+        }
         // Drag to move; folders (and the root area) take drops.
         let drag_paths = self.targets(row);
-        el = el.on_drag(DragPaths(drag_paths), |d, _, _, cx| {
+        el = if is_scratch {
+            // Not part of the work tree: nothing is dragged out, and a drop here is not one on the
+            // repository's top folder underneath.
+            el.on_drop(|_: &DragPaths, _, cx| cx.stop_propagation()).on_drop(|_: &ExternalPaths, _, cx| cx.stop_propagation())
+        } else {
+            el.on_drag(DragPaths(drag_paths), |d, _, _, cx| {
             let label = if d.0.len() == 1 { d.0[0].rsplit('/').next().unwrap_or(&d.0[0]).to_string() } else { format!("{} items", d.0.len()) };
             cx.new(|_| crate::sidebar::DragLabel(label.into(), "file"))
-        });
+            })
+        };
         // A file row takes drops for the folder it is in.
         let dest = Self::folder_of(Some(row));
         let dest2 = dest.clone();
-        el = el
-            .drag_over::<DragPaths>(move |s, _, _, _| s.bg(c.accent_soft))
-            .on_drop(cx.listener(move |this, d: &DragPaths, window, cx| this.drop_on(d.0.clone(), dest.clone(), window, cx)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.accent_soft))
-            .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
-                cx.stop_propagation();
-                this.import_external(d.paths().to_vec(), dest2.clone(), cx)
-            }));
+        el = el.when(!is_scratch, |el| {
+            el.drag_over::<DragPaths>(move |s, _, _, _| s.bg(c.accent_soft))
+                .on_drop(cx.listener(move |this, d: &DragPaths, window, cx| this.drop_on(d.0.clone(), dest.clone(), window, cx)))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.accent_soft))
+                .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    this.import_external(d.paths().to_vec(), dest2.clone(), cx)
+                }))
+        });
         let p = row.path.clone();
         el = el.on_mouse_down(
             MouseButton::Right,
@@ -847,6 +994,114 @@ impl FileTree {
         el.context_menu(move |menu, window, cx| Self::build_menu(weak.clone(), &row, menu, window, cx))
         .into_any_element()
     }
+}
+
+/// The Scratches folder and, when it is open, what is in it.
+fn scratch_rows(open: bool, files: &[String], rows: &mut Vec<Row>) {
+    let row = |path: String, name: &str, depth: usize, dir: bool| Row {
+        path,
+        name: name.to_string().into(),
+        depth,
+        dir,
+        open: dir && open,
+        ignored: false,
+        loading: false,
+        deleted: false,
+        positions: Vec::new(),
+    };
+    rows.push(row(scratch::ROOT.into(), "Scratches", 0, true));
+    if open {
+        rows.extend(files.iter().map(|name| row(scratch::row_path(name), name, 1, false)));
+    }
+}
+
+/// The rows with `typed` somewhere in their name, whatever the case, and the folders those are in.
+/// Only what is on screen is looked at: a folder that is shut answers for its own name. One in
+/// `touched` was opened or shut since the typing began and stays, with everything in it.
+fn narrow(rows: Vec<Row>, typed: &str, touched: &HashSet<String>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::new();
+    // The folders above the row at hand, and whether each is in `out` yet.
+    let mut above: Vec<(Row, bool)> = Vec::new();
+    // The depth of a touched folder whose rows are passing.
+    let mut whole: Option<usize> = None;
+    for mut row in rows {
+        if whole.is_some_and(|depth| row.depth <= depth) {
+            whole = None;
+        }
+        above.truncate(row.depth);
+        row.positions = letters(&row.name, typed);
+        let stays = touched.contains(&row.path);
+        let shown = !row.positions.is_empty() || whole.is_some() || stays;
+        if shown {
+            for (folder, there) in above.iter_mut().filter(|(_, there)| !there) {
+                out.push(folder.clone());
+                *there = true;
+            }
+            out.push(row.clone());
+        }
+        if stays && row.open && whole.is_none() {
+            whole = Some(row.depth);
+        }
+        above.push((row, shown));
+    }
+    out
+}
+
+/// Where `typed` first is in `name`, as the byte offset of each letter; empty when it is not.
+fn letters(name: &str, typed: &str) -> Vec<usize> {
+    let wanted: Vec<char> = typed.chars().flat_map(char::to_lowercase).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    for (start, _) in name.char_indices() {
+        let mut found = Vec::new();
+        let mut left = wanted.as_slice();
+        for (at, c) in name[start..].char_indices() {
+            let lower: Vec<char> = c.to_lowercase().collect();
+            let Some(rest) = left.strip_prefix(lower.as_slice()) else { break };
+            found.push(start + at);
+            left = rest;
+            if left.is_empty() {
+                return found;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// The match to put the keyboard on: a name that is what was typed, then one that starts with it,
+/// then the first.
+fn best_match(rows: &[Row], typed: &str) -> Option<usize> {
+    let rank = |r: &Row| if r.positions[0] != 0 { 2 } else if r.name.chars().count() == typed.chars().count() { 0 } else { 1 };
+    rows.iter().enumerate().filter(|(_, r)| !r.positions.is_empty()).min_by_key(|(ix, r)| (rank(r), *ix)).map(|(ix, _)| ix)
+}
+
+/// The menu on the Scratches folder, a scratch file, or several of them.
+fn scratch_row_menu(tree: Entity<FileTree>, row: &Row, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    use shell_menu::item;
+    let icon = |n: &'static str| Icon::new(Lucide(n));
+    let menu = shell_menu::menu(menu);
+    let new = |menu: PopupMenu, keys: String| menu.item(item("New scratch file…").icon(icon("file-plus")).keys(keys).on_click(|_, window, cx| window.dispatch_action(Box::new(NewScratch), cx)));
+    let keys = crate::shortcuts::hint("scratch.new", cx);
+    let Some(name) = scratch::name_of(&row.path).map(str::to_string) else {
+        let folder = gitnoob_core::scratch::folder(&state::core(cx));
+        return new(menu, keys).separator().item(item(if cfg!(target_os = "macos") { "Open in Finder" } else { "Open in file manager" }).icon(icon("folder-open")).on_click(move |_, _, cx| {
+            let _ = std::fs::create_dir_all(&folder);
+            cx.open_with_system(&folder);
+        }));
+    };
+    let many = tree.read(cx).selected_scratches();
+    if many.len() > 1 && many.contains(&name) {
+        let n = many.len();
+        return menu.label(format!("{n} scratch files")).item(item(format!("Delete {n} files…")).icon(icon("trash-2")).keys("⌘⌫").danger().on_click(move |_, window, cx| scratch::delete_dialog(many.clone(), window, cx)));
+    }
+    let project = tree.read(cx).project.clone();
+    let open = name.clone();
+    let menu = menu.item(item("Open").icon(icon("file-text")).on_click(move |_, _, cx| {
+        let name = open.clone();
+        project.update(cx, |p, cx| p.open(CenterItem::Scratch { name, keep: true }, cx));
+    }));
+    crate::file_tab::scratch_menu(new(menu, keys).separator(), &name, false)
 }
 
 /// Writes every open editor's edits before the tree moves or deletes files under them.
@@ -985,6 +1240,10 @@ impl Render for FileTree {
                     .border_color(c.border_strong)
                     .child(div().flex_1().child(Input::new(&self.filter).h(u(30.)).cleanable(true).prefix(Icon::new(IconName::Search).size(u(14.)).text_color(c.placeholder))))
                     .child(icon_button("ft-new-file", Icon::new(Lucide("file-plus"))).tooltip("New file").on_click(cx.listener(|this, _, w, cx| {
+                        if this.cursor.as_deref().is_some_and(scratch::is_row) {
+                            w.dispatch_action(Box::new(NewScratch), cx);
+                            return;
+                        }
                         let dir = Self::folder_of(this.cursor_row().as_ref());
                         this.create(dir, false, w, cx)
                     })))
@@ -1011,7 +1270,12 @@ impl Render for FileTree {
             .child(
                 div()
                     .id("file-tree-wrap")
-                    .key_context("FileTree")
+                    .key_context(if self.typed.is_empty() { "FileTree" } else { "FileTree FileTreeFilter" })
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if this.type_over(ev, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .track_focus(&self.focus_handle)
                     .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.move_cursor(-1, cx)))
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_cursor(1, cx)))
@@ -1047,22 +1311,40 @@ impl Render for FileTree {
                     .on_action(cx.listener(|this, _: &FilterSidebar, window, cx| this.filter.update(cx, |i, cx| i.focus(window, cx))))
                     .on_action(cx.listener(|this, _: &RenameSelected, window, cx| {
                         if let Some(r) = this.cursor_row() {
-                            this.rename(&r, window, cx);
+                            match scratch::name_of(&r.path) {
+                                Some(name) => scratch::rename_dialog(name.to_string(), window, cx),
+                                None if r.path == scratch::ROOT => {}
+                                None => this.rename(&r, window, cx),
+                            }
                         }
                     }))
                     .on_action(cx.listener(|this, _: &TrashSelected, window, cx| {
-                        let v: Vec<String> = this.selected.iter().cloned().collect();
-                        this.trash(v, window, cx);
+                        // One kind at a time: files of the repository and scratches do not go together.
+                        let v = this.selected_files();
+                        if v.is_empty() {
+                            scratch::delete_dialog(this.selected_scratches(), window, cx);
+                        } else {
+                            this.trash(v, window, cx);
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &gpui_component::input::Copy, _, cx| {
-                        this.clip = Some((Clip::Copy, this.selected.iter().cloned().collect()));
-                        cx.notify();
+                        let v = this.selected_files();
+                        if !v.is_empty() {
+                            this.clip = Some((Clip::Copy, v));
+                            cx.notify();
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &gpui_component::input::Cut, _, cx| {
-                        this.clip = Some((Clip::Cut, this.selected.iter().cloned().collect()));
-                        cx.notify();
+                        let v = this.selected_files();
+                        if !v.is_empty() {
+                            this.clip = Some((Clip::Cut, v));
+                            cx.notify();
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
+                        if this.cursor.as_deref().is_some_and(scratch::is_row) {
+                            return;
+                        }
                         let dest = Self::folder_of(this.cursor_row().as_ref());
                         this.paste(dest, window, cx);
                     }))
@@ -1076,7 +1358,51 @@ impl Render for FileTree {
                     .on_drop(cx.listener(|this, d: &ExternalPaths, _, cx| this.import_external(d.paths().to_vec(), String::new(), cx)))
                     .child(list)
                     .when(empty, |el| {
-                        el.child(div().absolute().top(u(8.)).left(u(20.)).text_size(u(13.)).text_color(c.placeholder).child(if self.query.is_empty() { "Loading…" } else { "No matching files" }))
+                        el.child(div().absolute().top(u(8.)).left(u(20.)).text_size(u(13.)).text_color(c.placeholder).child(if !self.typed.is_empty() { "Nothing on screen has that in its name" } else if self.query.is_empty() { "Loading…" } else { "No matching files" }))
+                    })
+                    // What was typed over the tree, clear of the rows it left.
+                    .when(!self.typed.is_empty(), |el| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .bottom(u(8.))
+                                .left(u(10.))
+                                .max_w(relative(0.9))
+                                .h(u(26.))
+                                .pl(u(8.))
+                                .pr(u(4.))
+                                .gap(u(6.))
+                                .rounded(px(4.))
+                                .bg(c.popover)
+                                .border_1()
+                                .border_color(if empty { crate::diff_style::work(cx).warning } else { c.accent })
+                                .shadow_md()
+                                .text_size(u(13.))
+                                .occlude()
+                                .child(Icon::new(IconName::Search).size(u(12.)).flex_none().text_color(c.placeholder))
+                                .child(div().min_w_0().truncate().child(self.typed.clone()))
+                                .child(
+                                    div()
+                                        .id("ft-typed-clear")
+                                        .flex_none()
+                                        .size(u(18.))
+                                        .rounded(px(3.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(c.muted)
+                                        .hover(|s| s.bg(c.hover))
+                                        .child(Icon::new(IconName::Close).size(u(12.)))
+                                        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Show everything (Esc)").build(window, cx))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.typed.clear();
+                                            this.touched.clear();
+                                            this.rebuild(cx);
+                                            window.focus(&this.focus_handle, cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                     })
                     .vertical_scrollbar(&self.scroll),
             )
@@ -1085,7 +1411,86 @@ impl Render for FileTree {
 
 #[cfg(test)]
 mod tests {
-    use super::shared_status;
+    use super::{Row, best_match, letters, narrow, scratch_rows, shared_status};
+    use std::collections::HashSet;
+
+    fn row(path: &str, open: Option<bool>) -> Row {
+        Row {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().to_string().into(),
+            depth: path.matches('/').count(),
+            dir: open.is_some(),
+            open: open == Some(true),
+            ignored: false,
+            loading: false,
+            deleted: false,
+            positions: Vec::new(),
+        }
+    }
+
+    /// The tree in the request this came from, `database` open.
+    fn tree() -> Vec<Row> {
+        vec![
+            row("app", Some(false)),
+            row("database", Some(true)),
+            row("database/factories", Some(false)),
+            row("database/seeders", Some(true)),
+            row("database/seeders/SystemSeeder.php", None),
+            row("database/schema", Some(false)),
+            row("storage", Some(false)),
+            row("system", Some(false)),
+            row("artisan", None),
+        ]
+    }
+
+    fn paths(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.path.as_str()).collect()
+    }
+
+    #[test]
+    fn typing_leaves_the_rows_on_screen_that_have_it_and_their_folders() {
+        let none = HashSet::new();
+        let rows = narrow(tree(), "sys", &none);
+        assert_eq!(paths(&rows), ["database", "database/seeders", "database/seeders/SystemSeeder.php", "system"]);
+        // The best match is the one that starts with it, and the folders on the way are not matches.
+        assert!(rows[0].positions.is_empty());
+        assert_eq!(best_match(&rows, "sys"), Some(2));
+        assert_eq!(paths(&narrow(tree(), "system", &none)).last(), Some(&"system"));
+        assert_eq!(best_match(&narrow(tree(), "system", &none), "system"), Some(3));
+        assert_eq!(paths(&narrow(tree(), "stor", &none)), ["storage"]);
+        assert!(narrow(tree(), "nothing", &none).is_empty());
+        // An open folder that matches does not bring what is in it.
+        assert_eq!(paths(&narrow(tree(), "database", &none)), ["database"]);
+    }
+
+    #[test]
+    fn a_folder_opened_while_narrowed_shows_all_of_it() {
+        let touched = HashSet::from(["database".to_string()]);
+        let rows = narrow(tree(), "data", &touched);
+        assert_eq!(paths(&rows), ["database", "database/factories", "database/seeders", "database/seeders/SystemSeeder.php", "database/schema"]);
+    }
+
+    #[test]
+    fn letters_ignore_case_and_count_bytes() {
+        assert_eq!(letters("README.md", "me"), [4, 5]);
+        assert_eq!(letters("énorme.txt", "nor"), [2, 3, 4]);
+        assert_eq!(letters("aab", "ab"), [1, 2]);
+        assert!(letters("abc", "abcd").is_empty());
+    }
+
+    #[test]
+    fn scratches_come_after_the_files() {
+        let files = ["a.json".to_string(), "b.md".to_string()];
+        let mut rows = tree();
+        scratch_rows(false, &files, &mut rows);
+        assert_eq!(rows.last().unwrap().name.as_ref(), "Scratches");
+        let mut rows = tree();
+        scratch_rows(true, &files, &mut rows);
+        assert_eq!(rows.len(), tree().len() + 3);
+        assert_eq!(rows.last().unwrap().depth, 1);
+        // They narrow like the rest.
+        assert_eq!(narrow(rows, "b.md", &HashSet::new()).len(), 2);
+    }
 
     #[test]
     fn a_folder_takes_the_colour_its_changes_share() {
