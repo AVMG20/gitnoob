@@ -11,6 +11,7 @@ use crate::views::{CenterItem, Notice};
 use gitnoob_core::commands;
 use gitnoob_core::config::ForgeKind;
 use gitnoob_core::forge::{Label, Member};
+use gitnoob_core::review::{BranchSize, DraftCommit};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -18,6 +19,8 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 // --- finish review ------------------------------------------------------------------------
@@ -229,6 +232,11 @@ impl Render for MergeDialog {
 }
 
 pub fn open_merge(view: Entity<ReviewView>, window: &mut Window, cx: &mut App) {
+    // Deferred: the page's own buttons open it, while the page is being updated and cannot be read.
+    window.defer(cx, move |window, cx| show_merge(view, window, cx));
+}
+
+fn show_merge(view: Entity<ReviewView>, window: &mut Window, cx: &mut App) {
     let number = view.read(cx).number;
     let gitlab = view.read(cx).gitlab;
     let dialog = cx.new(|_| MergeDialog { view: view.clone(), methods: None, method: "merge".into(), delete_branch: false, busy: false, error: None });
@@ -334,26 +342,45 @@ pub struct PeoplePicker {
     members: Option<Result<Vec<Member>, String>>,
     pub(crate) search: Entity<InputState>,
     highlight: usize,
-    /// In a form: the list shows only while something is typed.
-    pub compact: bool,
+    /// In a form: the list shows only while something is typed, and goes away once somebody
+    /// is picked.
+    compact: bool,
+    /// The account the token belongs to, for "Assign to me".
+    me: Me,
     _sub: Subscription,
 }
 
+enum Me {
+    /// Not offered here, or the forge would not say.
+    Unknown,
+    Asking,
+    Known(Member),
+}
+
 impl PeoplePicker {
-    pub fn new(project: &Entity<Project>, chosen: Vec<Member>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find someone…"));
-        let sub = cx.subscribe_in(&search, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
+    /// `assign_me` adds the "Assign to me" button.
+    pub fn new(project: &Entity<Project>, chosen: Vec<Member>, assign_me: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Esc empties the search before it closes the dialog.
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find someone…").clean_on_escape());
+        let sub = cx.subscribe_in(&search, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 this.highlight = 0;
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => {
+            InputEvent::PressEnter { .. } if this.list_shown(cx) => {
                 if let Some(m) = this.matches(cx).get(this.highlight).cloned() {
-                    this.toggle(m, cx);
+                    this.pick(m, window, cx);
                 }
             }
             _ => {}
         });
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GITNOOB_REVIEW_FIXTURE").is_some() {
+            let member = |id, login: &str, name: &str| Member { id, login: login.into(), name: name.into() };
+            let all = vec![member(1, "robin", "Robin Jansen"), member(2, "marco", "Marco de Vries"), member(3, "martijn", "Martijn"), member(4, "sanne", "Sanne de Vries")];
+            let me = if assign_me { Me::Known(member(1, "robin", "robin")) } else { Me::Unknown };
+            return PeoplePicker { chosen, members: Some(Ok(all)), search, highlight: 0, compact: false, me, _sub: sub };
+        }
         let task = project.read(cx).call(cx, |s| commands::forge_members(s));
         cx.spawn(async move |this, cx| {
             let r = task.await;
@@ -364,7 +391,32 @@ impl PeoplePicker {
             .ok();
         })
         .detach();
-        PeoplePicker { chosen, members: None, search, highlight: 0, compact: false, _sub: sub }
+        if assign_me {
+            let task = project.read(cx).call(cx, |s| commands::forge_me(s));
+            cx.spawn(async move |this, cx| {
+                let r = task.await;
+                this.update(cx, |this, cx| {
+                    this.me = match r {
+                        Ok(me) => Me::Known(Member { id: me.id, name: me.login.clone(), login: me.login }),
+                        Err(_) => Me::Unknown,
+                    };
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        PeoplePicker { chosen, members: None, search, highlight: 0, compact: false, me: if assign_me { Me::Asking } else { Me::Unknown }, _sub: sub }
+    }
+
+    /// The picker as a field of a form.
+    fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    fn list_shown(&self, cx: &App) -> bool {
+        !self.compact || !self.search.read(cx).value().trim().is_empty()
     }
 
     fn matches(&self, cx: &App) -> Vec<Member> {
@@ -389,6 +441,28 @@ impl PeoplePicker {
         cx.notify();
     }
 
+    /// Somebody picked from the list. In a form that also ends the search, which hides the list;
+    /// the field keeps the focus for the next name.
+    fn pick(&mut self, m: Member, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(m, cx);
+        if self.compact {
+            self.highlight = 0;
+            self.search.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        }
+    }
+
+    fn assign_me(&mut self, cx: &mut Context<Self>) {
+        let Me::Known(me) = &self.me else { return };
+        // The member list knows their real name.
+        let known = self.members.as_ref().and_then(|r| r.as_ref().ok()).and_then(|all| all.iter().find(|m| m.login == me.login).cloned());
+        let me = known.unwrap_or_else(|| me.clone());
+        if !self.chosen.iter().any(|x| x.login == me.login) {
+            self.toggle(me, cx);
+        }
+    }
 }
 
 impl Render for PeoplePicker {
@@ -396,7 +470,12 @@ impl Render for PeoplePicker {
         let c = ui(cx);
         let matches = self.matches(cx);
         let chosen = self.chosen.clone();
-        let show_list = !self.compact || !self.search.read(cx).value().trim().is_empty();
+        let show_list = self.list_shown(cx);
+        let offer_me = match &self.me {
+            Me::Unknown => false,
+            Me::Asking => true,
+            Me::Known(me) => !chosen.iter().any(|m| m.login == me.login),
+        };
         v_flex()
             .gap(u(8.))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -408,21 +487,39 @@ impl Render for PeoplePicker {
                 }
                 cx.notify();
             }))
-            .child(h_flex().flex_wrap().gap(u(6.)).when(chosen.is_empty(), |el| el.child(div().text_size(u(13.)).text_color(c.muted).child("Nobody chosen."))).children(chosen.into_iter().enumerate().map(|(ix, m)| {
+            .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(u(6.))
-                    .pl(u(3.))
-                    .pr(u(4.))
-                    .h(u(26.))
-                    .rounded(px(13.))
-                    .bg(c.elevated)
-                    .child(initials_avatar(if m.name.is_empty() { &m.login } else { &m.name }, 20., cx))
-                    .child(div().text_size(u(13.)).child(m.login.clone()))
-                    .child(div().id(("chip-x", ix)).cursor_pointer().child(ico("x").size(u(12.)).text_color(c.muted)).on_click(cx.listener(move |this, _, _, cx| this.toggle(m.clone(), cx))))
-            })))
+                    .min_h(u(28.))
+                    .when(chosen.is_empty() && !offer_me, |el| el.child(div().text_size(u(13.)).text_color(c.muted).child("No one yet")))
+                    .children(chosen.into_iter().enumerate().map(|(ix, m)| {
+                        h_flex()
+                            .gap(u(6.))
+                            .pl(u(3.))
+                            .pr(u(6.))
+                            .h(u(26.))
+                            .rounded(px(13.))
+                            .bg(c.elevated)
+                            .child(initials_avatar(if m.name.is_empty() { &m.login } else { &m.name }, 20., cx))
+                            .child(div().text_size(u(13.)).child(m.login.clone()))
+                            .child(div().id(("chip-x", ix)).cursor_pointer().text_color(c.muted).hover(move |s| s.text_color(c.text)).child(ico("x").size(u(12.))).on_click(cx.listener(move |this, _, _, cx| this.toggle(m.clone(), cx))))
+                    }))
+                    .when(offer_me, |el| {
+                        el.child(
+                            Button::new("assign-me")
+                                .outline()
+                                .small()
+                                .icon(ico("circle-user"))
+                                .label("Assign to me")
+                                .disabled(matches!(self.me, Me::Asking))
+                                .on_click(cx.listener(|this, _, _, cx| this.assign_me(cx))),
+                        )
+                    }),
+            )
             .child(crate::shell_widgets::text_input(&self.search))
             .when(show_list, |el| el.child(
-                div().id("people-list").h(u(if self.compact { 160. } else { 240. })).overflow_y_scroll().rounded(px(6.)).border_1().border_color(c.border).child(match &self.members {
+                div().id("people-list").map(|el| if self.compact { el.max_h(u(164.)) } else { el.h(u(240.)) }).overflow_y_scroll().rounded(px(6.)).border_1().border_color(c.border).child(match &self.members {
                     None => div().p(u(12.)).text_size(u(13.)).text_color(c.muted).child("Asking the forge who is on this project…").into_any_element(),
                     Some(Err(e)) => div().p(u(12.)).child(notice_bar(e.clone(), Tone::Bad, cx)).into_any_element(),
                     Some(Ok(_)) if matches.is_empty() => div().p(u(12.)).text_size(u(13.)).text_color(c.muted).child("Nobody matches that.").into_any_element(),
@@ -447,7 +544,7 @@ impl Render for PeoplePicker {
                                         cx.notify();
                                     }
                                 }))
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle(m.clone(), cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.pick(m.clone(), window, cx)))
                         }))
                         .into_any_element(),
                 }),
@@ -497,6 +594,11 @@ impl Render for PeopleDialog {
 }
 
 pub fn open_people(view: Entity<ReviewView>, which: People, window: &mut Window, cx: &mut App) {
+    // Deferred: the page's own buttons open it, while the page is being updated and cannot be read.
+    window.defer(cx, move |window, cx| show_people(view, which, window, cx));
+}
+
+fn show_people(view: Entity<ReviewView>, which: People, window: &mut Window, cx: &mut App) {
     let (project, chosen, already) = {
         let v = view.read(cx);
         let d = v.detail.clone();
@@ -512,7 +614,7 @@ pub fn open_people(view: Entity<ReviewView>, which: People, window: &mut Window,
         };
         (v.project.clone(), chosen, already)
     };
-    let picker = cx.new(|cx| PeoplePicker::new(&project, chosen, window, cx));
+    let picker = cx.new(|cx| PeoplePicker::new(&project, chosen, which == People::Assignees, window, cx));
     // Known members replace the id-0 placeholders once the list arrives, so saving sends ids.
     let dialog = cx.new(|_| PeopleDialog { view, which, picker: picker.clone(), already });
     let first = std::cell::Cell::new(true);
@@ -522,7 +624,8 @@ pub fn open_people(view: Entity<ReviewView>, which: People, window: &mut Window,
             let search = picker.read(cx).search.clone();
             search.update(cx, |s, cx| s.focus(window, cx));
         }
-        d.title(title).w(px(520.)).child(dialog.clone())
+        // ↵ picks a person; the dialog would take it as "done" and close without saving.
+        d.title(title).w(px(520.)).on_ok(|_, _, _| false).child(dialog.clone())
     });
 }
 
@@ -582,6 +685,11 @@ impl Render for LabelsDialog {
 }
 
 pub fn open_labels(view: Entity<ReviewView>, window: &mut Window, cx: &mut App) {
+    // Deferred: the page's own buttons open it, while the page is being updated and cannot be read.
+    window.defer(cx, move |window, cx| show_labels(view, window, cx));
+}
+
+fn show_labels(view: Entity<ReviewView>, window: &mut Window, cx: &mut App) {
     let chosen: Vec<String> = view.read(cx).detail.as_ref().map(|d| d.labels.iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
     let project = view.read(cx).project.clone();
     let dialog = cx.new(|_| LabelsDialog { view, known: None, chosen });
@@ -601,6 +709,29 @@ pub fn open_labels(view: Entity<ReviewView>, window: &mut Window, cx: &mut App) 
 
 // --- create a review ----------------------------------------------------------------------
 
+/// What was filled in for a review that was not created: closing the dialog, however that
+/// happens, never throws it away. Kept per branch until the app quits.
+#[derive(Clone)]
+struct KeptReview {
+    target: String,
+    title: String,
+    body: String,
+    draft: bool,
+    assignees: Vec<Member>,
+    reviewers: Vec<Member>,
+}
+
+#[derive(Default)]
+struct KeptReviews(HashMap<(PathBuf, String), KeptReview>);
+
+impl Global for KeptReviews {}
+
+/// What the review would carry: its commits, oldest first, and how much they change.
+struct Outline {
+    commits: Vec<DraftCommit>,
+    size: Option<BranchSize>,
+}
+
 struct CreateDialog {
     project: Entity<Project>,
     source: String,
@@ -613,9 +744,20 @@ struct CreateDialog {
     /// The title last filled in from the commits.
     auto_title: String,
     body: Entity<TextareaState>,
+    /// The description last filled in from the commits.
+    auto_body: String,
+    /// The description is shown as it will read, not as it is written.
+    preview: bool,
     draft: bool,
     assignees: Entity<PeoplePicker>,
     reviewers: Entity<PeoplePicker>,
+    /// `None` while the commits are read.
+    outline: Option<Result<Outline, String>>,
+    show_commits: bool,
+    /// Filled in from what was kept the last time.
+    restored: bool,
+    /// The review was created: nothing is left to keep.
+    created: bool,
     gitlab: bool,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -623,35 +765,39 @@ struct CreateDialog {
 }
 
 impl CreateDialog {
-    /// Fills title and description from the commits the review would carry.
+    /// Reads the commits the review would carry, and fills title and description from them
+    /// where nothing was typed.
     fn draft_from_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (source, target) = (self.source.clone(), self.target.clone());
         if source.is_empty() || target.is_empty() {
             return;
         }
-        let task = self.project.read(cx).call(cx, move |s| commands::review_branch_commits(s, source, target));
-        let branch = self.source.clone();
+        self.outline = None;
+        let (from, to) = (source.clone(), target.clone());
+        let task = self.project.read(cx).call(cx, move |s| {
+            let commits = commands::review_branch_commits(s, from.clone(), to.clone())?;
+            Ok(Outline { commits, size: commands::review_branch_size(s, from, to).ok() })
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(commits) = task.await else { return };
+            let outline = task.await;
             this.update_in(cx, |this, window, cx| {
-                let (title, mut body) = match commits.as_slice() {
-                    [one] => (one.subject.clone(), one.body.clone()),
-                    [] => (humanize(&branch), String::new()),
-                    many => (humanize(&branch), many.iter().map(|c| format!("- {}", c.subject)).collect::<Vec<_>>().join("\n")),
-                };
-                if let Some(link) = closes_link(&branch) {
-                    if !body.is_empty() {
-                        body.push_str("\n\n");
+                // Another branch was picked meanwhile.
+                if this.source != source || this.target != target {
+                    return;
+                }
+                if let Ok(Outline { commits, .. }) = &outline {
+                    let (title, body) = prefill(&source, commits);
+                    if !this.title_typed {
+                        this.auto_title = title.clone();
+                        this.title.update(cx, |i, cx| i.set_value(title, window, cx));
                     }
-                    body.push_str(&link);
+                    let now = this.body.read(cx).value().to_string();
+                    if now.trim().is_empty() || now == this.auto_body {
+                        this.auto_body = body.clone();
+                        this.body.update(cx, |i, cx| i.set_value(body, window, cx));
+                    }
                 }
-                if !this.title_typed {
-                    this.auto_title = title.clone();
-                    this.title.update(cx, |i, cx| i.set_value(title, window, cx));
-                }
-                if this.body.read(cx).value().trim().is_empty() {
-                    this.body.update(cx, |i, cx| i.set_value(body, window, cx));
-                }
+                this.outline = Some(outline);
                 cx.notify();
             })
             .ok();
@@ -659,9 +805,71 @@ impl CreateDialog {
         .detach();
     }
 
+    fn key(&self, cx: &App) -> (PathBuf, String) {
+        (self.project.read(cx).root.clone(), self.source.clone())
+    }
+
+    /// Remembers what was filled in by hand, or forgets it when there is nothing.
+    fn keep(&self, cx: &mut Context<Self>) {
+        if self.created || self.source.is_empty() {
+            return;
+        }
+        let key = self.key(cx);
+        let now = KeptReview {
+            target: self.target.clone(),
+            title: self.title.read(cx).value().to_string(),
+            body: self.body.read(cx).value().to_string(),
+            draft: self.draft,
+            assignees: self.assignees.read(cx).chosen.clone(),
+            reviewers: self.reviewers.read(cx).chosen.clone(),
+        };
+        let typed = (self.title_typed && !now.title.trim().is_empty()) || (now.body != self.auto_body && !now.body.trim().is_empty());
+        let kept = &mut cx.default_global::<KeptReviews>().0;
+        if typed || now.draft || !now.assignees.is_empty() || !now.reviewers.is_empty() {
+            kept.insert(key, now);
+        } else {
+            kept.remove(&key);
+        }
+    }
+
+    fn forget(&self, cx: &mut Context<Self>) {
+        let key = self.key(cx);
+        cx.default_global::<KeptReviews>().0.remove(&key);
+    }
+
+    /// Drops what was kept and fills the form in from the commits again.
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restored = false;
+        self.title_typed = false;
+        self.auto_title.clear();
+        self.auto_body.clear();
+        self.draft = false;
+        self.title.update(cx, |i, cx| i.set_value("", window, cx));
+        self.body.update(cx, |i, cx| i.set_value("", window, cx));
+        for picker in [&self.assignees, &self.reviewers] {
+            picker.update(cx, |p, cx| {
+                p.chosen.clear();
+                cx.notify();
+            });
+        }
+        self.draft_from_commits(window, cx);
+        cx.notify();
+    }
+
+    fn set_branches(&mut self, source: String, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        // What was typed goes along to the other branch.
+        self.forget(cx);
+        self.source = source;
+        self.target = target;
+        self.error = None;
+        self.draft_from_commits(window, cx);
+        cx.notify();
+    }
+
     fn ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (source, target) = (self.source.clone(), self.target.clone());
         self.busy = Some("ai");
+        self.error = None;
         cx.notify();
         let task = self.project.read(cx).call(cx, move |s| commands::ai_review_message(s, source, target));
         cx.spawn_in(window, async move |this, cx| {
@@ -695,30 +903,40 @@ impl CreateDialog {
         self.busy = Some("create");
         self.error = None;
         cx.notify();
+        let key = self.key(cx);
         let task = self.project.read(cx).call(cx, move |s| commands::forge_create_review(s, Some(source), target, title, body, Some(draft), Some(assignees), Some(reviewers)));
         let project = self.project.clone();
         let gitlab = self.gitlab;
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
-            this.update_in(cx, |this, window, cx| {
-                this.busy = None;
-                match r {
-                    Ok(review) => {
+            // The dialog may have been closed meanwhile; the review is there (or not) all the same.
+            cx.update(|window, cx| match r {
+                Ok(review) => {
+                    if this.update(cx, |this, _| this.created = true).is_ok() {
                         window.close_dialog(cx);
-                        project.update(cx, |p, cx| {
-                            p.notify(Notice::success(format!("Opened {} {}", review_ref(review.number, gitlab), review.title)), cx);
-                            if let Some(w) = review.warning.clone() {
-                                p.notify(Notice::warning(w), cx);
-                            }
-                            p.open(CenterItem::Review { number: review.number as u64 }, cx);
-                        });
-                        if open {
-                            open_url(&review.url, cx);
-                        }
                     }
-                    Err(e) => this.error = Some(e),
+                    cx.default_global::<KeptReviews>().0.remove(&key);
+                    project.update(cx, |p, cx| {
+                        p.notify(Notice::success(format!("Opened {} {}", review_ref(review.number, gitlab), review.title)), cx);
+                        if let Some(w) = review.warning.clone() {
+                            p.notify(Notice::warning(w), cx);
+                        }
+                        p.open(CenterItem::Review { number: review.number as u64 }, cx);
+                    });
+                    if open {
+                        open_url(&review.url, cx);
+                    }
                 }
-                cx.notify();
+                Err(e) => {
+                    let shown = this.update(cx, |this, cx| {
+                        this.busy = None;
+                        this.error = Some(e.clone());
+                        cx.notify();
+                    });
+                    if shown.is_err() {
+                        crate::shell_toasts::error(cx, if gitlab { "The merge request was not created" } else { "The pull request was not created" }, e);
+                    }
+                }
             })
             .ok();
         })
@@ -773,14 +991,13 @@ impl CreateDialog {
                     let n = name.clone();
                     let mut item = crate::shell_menu::item(name.clone()).on_click(move |_, window, cx| {
                         w.update(cx, |this, cx| {
-                            if for_target {
-                                this.target = n.clone();
+                            let (source, target) = if for_target {
                                 this.target_picked = true;
+                                (this.source.clone(), n.clone())
                             } else {
-                                this.source = n.clone();
-                            }
-                            this.draft_from_commits(window, cx);
-                            cx.notify();
+                                (n.clone(), this.target.clone())
+                            };
+                            this.set_branches(source, target, window, cx);
                         })
                         .ok();
                     });
@@ -792,6 +1009,104 @@ impl CreateDialog {
                 let _ = window;
                 menu.scrollable(true)
             })
+    }
+
+    /// The branches, and under them what goes from the one to the other.
+    fn render_route(&self, cx: &mut Context<Self>) -> Div {
+        let c = ui(cx);
+        let source_menu = self.branch_menu("create-source", &self.source, false, cx).into_any_element();
+        let target_menu = self.branch_menu("create-target", &self.target, true, cx).into_any_element();
+        let line = |text: String| h_flex().h(u(36.)).px(u(12.)).text_size(u(13.)).text_color(c.muted).child(div().min_w_0().truncate().child(text)).into_any_element();
+        let summary = match &self.outline {
+            _ if self.source == self.target || self.source.is_empty() || self.target.is_empty() => None,
+            None => Some(line("Reading the commits…".into())),
+            Some(Err(e)) => Some(line(e.clone())),
+            Some(Ok(o)) if o.commits.is_empty() => Some(line(format!("Nothing to merge: {} has everything {} has.", self.target, self.source))),
+            Some(Ok(o)) => {
+                // The list stops at a hundred.
+                let n = o.commits.len();
+                let commits = if n >= 100 { "100+ commits".to_string() } else { plural(n, "commit") };
+                Some(
+                    h_flex()
+                        .id("create-commits")
+                        .h(u(36.))
+                        .px(u(12.))
+                        .gap(u(8.))
+                        .text_size(u(13.))
+                        .text_color(c.muted)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(c.hover))
+                        .child(ico(if self.show_commits { "chevron-down" } else { "chevron-right" }).size(u(14.)))
+                        .child(div().text_color(c.text).child(commits))
+                        .when_some(o.size, |el, size| {
+                            el.child("·")
+                                .child(plural(size.files, "file"))
+                                .child(div().flex_1())
+                                .child(div().text_color(c.success).child(format!("+{}", size.additions)))
+                                .child(div().text_color(c.danger).child(format!("−{}", size.deletions)))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_commits = !this.show_commits;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                )
+            }
+        };
+        let commits = match &self.outline {
+            Some(Ok(o)) if self.show_commits && summary.is_some() && !o.commits.is_empty() => Some(self.render_commits(&o.commits, cx)),
+            _ => None,
+        };
+        v_flex()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(c.border)
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .items_end()
+                    .gap(u(8.))
+                    .p(u(12.))
+                    .child(crate::shell_widgets::field("Merge", source_menu, cx))
+                    .child(
+                        Button::new("create-swap").ghost().w(u(32.)).h(u(32.)).icon(ico("arrow-right")).tooltip("Swap the branches").disabled(self.source.is_empty() || self.target.is_empty()).on_click(cx.listener(|this, _, window, cx| {
+                            this.target_picked = true;
+                            this.set_branches(this.target.clone(), this.source.clone(), window, cx);
+                        })),
+                    )
+                    .child(crate::shell_widgets::field("Into", target_menu, cx)),
+            )
+            .when_some(summary, |el, s| el.child(crate::shell_widgets::hairline(cx)).child(s))
+            .children(commits)
+    }
+
+    /// The commits as the graph draws them, newest on top, down to the branch they go into.
+    fn render_commits(&self, commits: &[DraftCommit], cx: &App) -> AnyElement {
+        let c = ui(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let row = |first: bool, last: bool| {
+            h_flex().h(u(28.)).flex_none().px(u(12.)).gap(u(8.)).text_size(u(13.)).child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(u(14.))
+                    .h_full()
+                    .child(div().absolute().left(u(6.)).w(u(2.)).top(u(if first { 14. } else { 0. })).bottom(u(if last { 14. } else { 0. })).bg(c.accent))
+                    .child(div().absolute().left(u(3.)).top(u(10.)).size(u(8.)).rounded_full().bg(if last { c.bg } else { c.accent }).border_2().border_color(c.accent)),
+            )
+        };
+        div()
+            .id("create-commit-list")
+            .max_h(u(172.))
+            .overflow_y_scroll()
+            .pb(u(6.))
+            .children(commits.iter().rev().enumerate().map(|(ix, commit)| {
+                row(ix == 0, false)
+                    .child(div().flex_1().min_w_0().truncate().text_color(c.text).child(commit.subject.clone()))
+                    .child(div().flex_none().font_family(mono.clone()).text_size(u(12.)).text_color(c.muted).child(commit.short.clone()))
+            }))
+            .child(row(false, true).child(div().flex_1().min_w_0().truncate().text_color(c.muted).child(self.target.clone())))
+            .into_any_element()
     }
 }
 
@@ -807,58 +1122,144 @@ impl Render for CreateDialog {
             }
         }
         let source_branch = refs.as_ref().and_then(|r| r.locals.iter().find(|b| b.name == self.source).cloned());
-        let unpushed = source_branch.as_ref().map(|b| if b.upstream.is_none() { Some("This branch is not on the remote yet.".to_string()) } else if b.ahead > 0 { Some(format!("{} commit{} not pushed yet.", b.ahead, if b.ahead == 1 { "" } else { "s" })) } else { None }).unwrap_or(None);
+        let unpushed = source_branch.as_ref().and_then(|b| {
+            if b.upstream.is_none() {
+                Some("This branch is not on the remote yet.".to_string())
+            } else if b.ahead > 0 {
+                Some(format!("{} not pushed yet.", plural(b.ahead, "commit")))
+            } else {
+                None
+            }
+        });
         let no_branches = refs.as_ref().is_some_and(|r| r.locals.is_empty());
         let forge = if self.gitlab { "GitLab" } else { "GitHub" };
         let same = !self.source.is_empty() && self.source == self.target;
         let can_create = !self.source.is_empty() && !self.target.is_empty() && !same && !self.title.read(cx).value().trim().is_empty();
-        let source_menu = self.branch_menu("create-source", &self.source.clone(), false, cx).into_any_element();
-        let target_menu = self.branch_menu("create-target", &self.target.clone(), true, cx).into_any_element();
+        let already = self.project.read(cx).review_for(&self.source).filter(|r| r.target_branch == self.target && !r.source.as_ref().is_some_and(|s| s.is_fork));
         let project = self.project.clone();
+        let push_project = self.project.clone();
+        // The description takes what a tall window has to spare.
+        let tall = window.viewport_size().height / u(1.).to_pixels(window.rem_size());
+        let body_height = u((tall - 580.).clamp(170., 320.));
+
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(u(14.))
+            .child(crate::shell_widgets::field("Title", crate::shell_widgets::text_input(&self.title), cx).flex_none())
+            .child(
+                v_flex()
+                    .gap(u(6.))
+                    .child(
+                        h_flex()
+                            .h(u(28.))
+                            .gap(u(8.))
+                            .child(div().flex_1().text_size(u(12.5)).text_color(c.muted).child("Description"))
+                            .child(Button::new("create-ai").small().ghost().icon(ico("sparkles")).label("Write with AI").loading(self.busy == Some("ai")).disabled(self.busy.is_some()).on_click(cx.listener(|this, _, window, cx| this.ai(window, cx))))
+                            .child({
+                                let weak = cx.entity().downgrade();
+                                crate::shell_widgets::segmented("create-preview-switch", &["Write", "Preview"], self.preview as usize, move |ix, _, cx| {
+                                    weak.update(cx, |this, cx| {
+                                        this.preview = ix == 1;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }, cx)
+                                .h(u(28.))
+                            }),
+                    )
+                    .child(if self.preview {
+                        let body = self.body.read(cx).value().to_string();
+                        div()
+                            .id("create-preview")
+                            .h(body_height)
+                            .overflow_y_scroll()
+                            .px(u(12.))
+                            .py(u(10.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(c.border)
+                            .child(if body.trim().is_empty() { div().text_size(u(13.)).text_color(c.muted).child("Nothing written yet.").into_any_element() } else { crate::markdown::markdown("create-preview-text", &body).into_any_element() })
+                            .into_any_element()
+                    } else {
+                        Textarea::new(&self.body).h(body_height).into_any_element()
+                    }),
+            );
+        let side = v_flex()
+            .flex_none()
+            .w(u(272.))
+            .gap(u(18.))
+            .child(crate::shell_widgets::field("Assignees", self.assignees.clone(), cx).flex_none())
+            .child(crate::shell_widgets::field("Reviewers", self.reviewers.clone(), cx).flex_none())
+            .child(
+                v_flex()
+                    .gap(u(4.))
+                    .child(Checkbox::new("create-draft").checked(self.draft).label("Open it as a draft").on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.draft = *checked;
+                        cx.notify();
+                    })))
+                    .child(div().pl(u(22.)).child(crate::shell_widgets::hint("It cannot be merged until you mark it ready.", cx))),
+            );
+
         v_flex()
-            .gap(u(12.))
+            .gap(u(16.))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control) {
                     this.create(false, window, cx);
                     cx.stop_propagation();
                 }
             }))
+            .when(self.restored, |el| {
+                el.child(
+                    h_flex()
+                        .gap(u(8.))
+                        .child(ico("history").size(u(14.)).text_color(c.muted))
+                        .child(div().flex_1().text_size(u(13.)).text_color(c.muted).child("This is what you had filled in when you closed it."))
+                        .child(Button::new("create-over").small().ghost().label("Start over").on_click(cx.listener(|this, _, window, cx| this.start_over(window, cx)))),
+                )
+            })
             .when(no_branches, |el| el.child(notice_bar("This repository has no branches to merge yet.", Tone::Wait, cx)))
-            .child(h_flex().gap(u(10.)).child(crate::shell_widgets::field("Merge", source_menu, cx)).child(div().pt(u(20.)).child(ico("arrow-right").size(u(14.)).text_color(c.muted))).child(crate::shell_widgets::field("Into", target_menu, cx)))
+            .child(self.render_route(cx))
             .when(same, |el| el.child(notice_bar("A branch cannot be merged into itself: pick another one to merge, or another target.", Tone::Wait, cx)))
+            .when_some(already, |el, r| {
+                let number = r.number as u64;
+                el.child(
+                    h_flex()
+                        .gap(u(8.))
+                        .child(div().flex_1().min_w_0().child(notice_bar(format!("{} is already open for these branches: {}", review_ref(r.number, self.gitlab), r.title), Tone::Wait, cx)))
+                        .child(Button::new("create-show").outline().label("Show it").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            project.update(cx, |p, cx| p.open(CenterItem::Review { number }, cx));
+                        })),
+                )
+            })
             .when_some(unpushed.filter(|_| !same), |el, msg| {
+                let (branch, set_upstream) = (self.source.clone(), source_branch.as_ref().is_some_and(|b| b.upstream.is_none()));
                 el.child(
                     h_flex()
                         .gap(u(8.))
                         .child(div().flex_1().child(notice_bar(msg, Tone::Wait, cx)))
-                        .child(Button::new("create-push").outline().label("Push now").on_click(move |_, window, cx| crate::ops::push_current(&project, window, cx))),
+                        .child(Button::new("create-push").outline().label("Push now").on_click(move |_, window, cx| crate::ops::request_push(&push_project, branch.clone(), set_upstream, false, window, cx))),
                 )
             })
-            .child(crate::shell_widgets::field("Title", crate::shell_widgets::text_input(&self.title), cx))
-            .child(
-                v_flex()
-                    .gap(u(6.))
-                    .child(
-                        h_flex()
-                            .child(div().flex_1().text_size(u(12.5)).text_color(c.muted).child("Description"))
-                            .child(Button::new("create-ai").small().ghost().icon(ico("sparkles")).label("Write with AI").loading(self.busy == Some("ai")).on_click(cx.listener(|this, _, window, cx| this.ai(window, cx)))),
-                    )
-                    .child(Textarea::new(&self.body).h(u(170.))),
-            )
-            .child(h_flex().gap(u(12.)).items_start().child(crate::shell_widgets::field("Assignees", self.assignees.clone(), cx)).child(crate::shell_widgets::field("Reviewers", self.reviewers.clone(), cx)))
-            .child(Checkbox::new("create-draft").checked(self.draft).label("Open it as a draft").on_click(cx.listener(|this, checked: &bool, _, cx| {
-                this.draft = *checked;
-                cx.notify();
-            })))
+            .child(h_flex().items_start().gap(u(24.)).child(text).child(side))
             .when_some(self.error.clone(), |el, e| el.child(notice_bar(e, Tone::Bad, cx)))
             .child(
                 h_flex()
                     .gap(u(8.))
                     .child(Button::new("create-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(div().flex_1())
-                    .child(Button::new("create-forge").outline().label(format!("Continue on {forge}")).disabled(self.source.is_empty() || self.target.is_empty()).on_click(cx.listener(|this, _, _, cx| this.continue_on_forge(cx))))
+                    .child(Button::new("create-forge").ghost().icon(ico("external-link")).label(format!("Continue on {forge}")).disabled(self.source.is_empty() || self.target.is_empty()).on_click(cx.listener(|this, _, _, cx| this.continue_on_forge(cx))))
                     .child(Button::new("create-open").outline().label("Create and open").disabled(!can_create || self.busy.is_some()).on_click(cx.listener(|this, _, window, cx| this.create(true, window, cx))))
-                    .child(Button::new("create-go").primary().label("Create").loading(self.busy == Some("create")).disabled(!can_create).on_click(cx.listener(|this, _, window, cx| this.create(false, window, cx)))),
+                    .child(
+                        Button::new("create-go")
+                            .primary()
+                            .label(if self.draft { "Create draft" } else { "Create" })
+                            .tooltip(if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+↵" })
+                            .loading(self.busy == Some("create"))
+                            .disabled(!can_create || self.busy.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| this.create(false, window, cx))),
+                    ),
             )
     }
 }
@@ -869,32 +1270,54 @@ pub fn open_create(project: Entity<Project>, source: Option<String>, window: &mu
     let refs = project.read(cx).refs.clone();
     let head = refs.as_ref().and_then(|r| r.locals.iter().find(|b| b.is_head).map(|b| b.name.clone()));
     let source = source.or(head).unwrap_or_default();
-    let title = cx.new(|cx| InputState::new(window, cx).placeholder("What this changes"));
-    let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Why, and anything a reviewer should know… Markdown works."));
-    let assignees = cx.new(|cx| PeoplePicker { compact: true, ..PeoplePicker::new(&project, Vec::new(), window, cx) });
-    let reviewers = cx.new(|cx| PeoplePicker { compact: true, ..PeoplePicker::new(&project, Vec::new(), window, cx) });
+    let key = (project.read(cx).root.clone(), source.clone());
+    let kept = cx.default_global::<KeptReviews>().0.get(&key).cloned();
+    let title = cx.new(|cx| InputState::new(window, cx).placeholder("What this changes").default_value(kept.as_ref().map(|k| k.title.clone()).unwrap_or_default()));
+    let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Why, and anything a reviewer should know… Markdown works.").default_value(kept.as_ref().map(|k| k.body.clone()).unwrap_or_default()));
+    let (chosen_assignees, chosen_reviewers) = kept.as_ref().map(|k| (k.assignees.clone(), k.reviewers.clone())).unwrap_or_default();
+    let assignees = cx.new(|cx| PeoplePicker::new(&project, chosen_assignees, true, window, cx).compact());
+    let reviewers = cx.new(|cx| PeoplePicker::new(&project, chosen_reviewers, false, window, cx).compact());
     let gitlab = crate::state::config(cx).active().is_some_and(|p| p.forge == ForgeKind::GitLab);
     let dialog = cx.new(|cx| {
-        let subs = vec![cx.subscribe_in(&title, window, |this: &mut CreateDialog, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => {
-                this.title_typed = this.title.read(cx).value().as_ref() != this.auto_title;
-                cx.notify();
-            }
-            InputEvent::PressEnter { .. } => this.create(false, window, cx),
-            _ => {}
-        })];
+        let subs = vec![
+            cx.subscribe_in(&title, window, |this: &mut CreateDialog, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.title_typed = this.title.read(cx).value().as_ref() != this.auto_title;
+                    cx.notify();
+                }
+                // On to the description: ⌘↵ is what creates it.
+                InputEvent::PressEnter { secondary: false, .. } => {
+                    this.preview = false;
+                    this.body.update(cx, |b, cx| b.focus(window, cx));
+                    cx.notify();
+                }
+                _ => {}
+            }),
+            cx.observe(&body, |_, _, cx| cx.notify()),
+            cx.observe(&assignees, |_, _, cx| cx.notify()),
+            cx.observe(&reviewers, |_, _, cx| cx.notify()),
+            // A push, or the reviews read again.
+            cx.observe(&project, |_, _, cx| cx.notify()),
+            cx.observe_self(|this: &mut CreateDialog, cx| this.keep(cx)),
+        ];
         CreateDialog {
             project: project.clone(),
             source,
-            target: String::new(),
-            target_picked: false,
+            target: kept.as_ref().map(|k| k.target.clone()).unwrap_or_default(),
+            target_picked: kept.as_ref().is_some_and(|k| !k.target.is_empty()),
             title: title.clone(),
-            title_typed: false,
+            title_typed: kept.as_ref().is_some_and(|k| !k.title.trim().is_empty()),
             auto_title: String::new(),
             body,
-            draft: false,
+            auto_body: String::new(),
+            preview: false,
+            draft: kept.as_ref().is_some_and(|k| k.draft),
             assignees,
             reviewers,
+            outline: None,
+            show_commits: false,
+            restored: kept.is_some(),
+            created: false,
             gitlab,
             busy: None,
             error: None,
@@ -934,8 +1357,29 @@ pub fn open_create(project: Entity<Project>, source: Option<String>, window: &mu
         if first.replace(false) {
             title.update(cx, |s, cx| s.focus(window, cx));
         }
-        d.title(heading).w(px(720.)).child(dialog.clone())
+        // Too much is typed here for a click beside it, or ↵ in one of its fields, to close it.
+        d.title(heading).w(px(960.)).overlay_closable(false).on_ok(|_, _, _| false).child(dialog.clone())
     });
+}
+
+/// Title and description for a review of `branch` with these commits.
+fn prefill(branch: &str, commits: &[DraftCommit]) -> (String, String) {
+    let (title, mut body) = match commits {
+        [one] => (one.subject.clone(), one.body.clone()),
+        [] => (humanize(branch), String::new()),
+        many => (humanize(branch), many.iter().map(|c| format!("- {}", c.subject)).collect::<Vec<_>>().join("\n")),
+    };
+    if let Some(link) = closes_link(branch) {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(&link);
+    }
+    (title, body)
+}
+
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// `fix-login-redirect` → `Fix login redirect`.
@@ -971,7 +1415,7 @@ fn closes_link(branch: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{closes_link, humanize};
+    use super::{DraftCommit, closes_link, humanize, prefill};
 
     #[test]
     fn branch_names_become_titles_and_links() {
@@ -979,5 +1423,15 @@ mod tests {
         assert_eq!(closes_link("fix/12-login").as_deref(), Some("Closes #12"));
         assert_eq!(closes_link("feature/ABC-123-thing").as_deref(), Some("ABC-123"));
         assert_eq!(closes_link("main"), None);
+    }
+
+    #[test]
+    fn a_review_is_prefilled_from_its_commits() {
+        let commit = |subject: &str, body: &str| DraftCommit { short: "abc1234".into(), subject: subject.into(), body: body.into() };
+        let one = [commit("Add the parser", "It parses.")];
+        assert_eq!(prefill("12-parser", &one), ("Add the parser".into(), "It parses.\n\nCloses #12".into()));
+        let two = [commit("Add the parser", "It parses."), commit("Test it", "")];
+        assert_eq!(prefill("parser", &two), ("Parser".into(), "- Add the parser\n- Test it".into()));
+        assert_eq!(prefill("parser", &[]), ("Parser".into(), String::new()));
     }
 }

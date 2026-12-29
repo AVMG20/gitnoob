@@ -532,33 +532,77 @@ pub fn delete_merged(state: &AppState, name: &str, sha: &str) -> Result<String, 
 /// One commit a new review would carry, for writing its description.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct DraftCommit {
+    /// The first seven characters of its hash.
+    pub short: String,
     pub subject: String,
     pub body: String,
 }
 
-/// The commits on `source` that `target` does not have, oldest first, for
-/// filling in a new review. The target as the forge has it where a remote
+/// How much a new review would change.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+pub struct BranchSize {
+    pub files: usize,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+/// The commits a new review would run between: the target's tip, then the
+/// source's. The target as the forge has it where a remote
 /// copy exists, for the same reason the AI description reads it that way.
-pub fn branch_commits(
+fn review_ends(
     state: &AppState,
+    repo: &git2::Repository,
     source: &str,
     target: &str,
-) -> Result<Vec<DraftCommit>, String> {
+) -> Result<(git2::Oid, git2::Oid), String> {
     let root = state.path()?;
     let preferred = crate::forge::known_target(state).map(|chosen| chosen.remote);
     let target = crate::ai::resolve_target(&root, target, preferred.as_deref())?;
     let source = crate::ai::resolve_ref(&root, source)?;
-    let repo = state.repo()?;
     let find = |name: &str| {
         repo.revparse_single(name)
             .and_then(|object| object.peel_to_commit())
             .map(|commit| commit.id())
             .map_err(|e| e.message().to_string())
     };
+    Ok((find(&target)?, find(&source)?))
+}
+
+/// The files and lines a review from `source` into `target` would change,
+/// counted from where the two parted, the way the forge counts them.
+pub fn branch_size(state: &AppState, source: &str, target: &str) -> Result<BranchSize, String> {
+    let repo = state.repo()?;
+    let (target, source) = review_ends(state, &repo, source, target)?;
+    let measure = || -> Result<BranchSize, git2::Error> {
+        let base = repo.merge_base(target, source)?;
+        let old = repo.find_commit(base)?.tree()?;
+        let new = repo.find_commit(source)?.tree()?;
+        let mut diff = repo.diff_tree_to_tree(Some(&old), Some(&new), None)?;
+        // A renamed file is one file, not one gone and one new.
+        diff.find_similar(None)?;
+        let stats = diff.stats()?;
+        Ok(BranchSize {
+            files: stats.files_changed(),
+            additions: stats.insertions(),
+            deletions: stats.deletions(),
+        })
+    };
+    measure().map_err(|e| e.message().to_string())
+}
+
+/// The commits on `source` that `target` does not have, oldest first, for
+/// filling in a new review.
+pub fn branch_commits(
+    state: &AppState,
+    source: &str,
+    target: &str,
+) -> Result<Vec<DraftCommit>, String> {
+    let repo = state.repo()?;
+    let (target, source) = review_ends(state, &repo, source, target)?;
     let mut walk = repo.revwalk().map_err(|e| e.message().to_string())?;
-    walk.push(find(&source)?)
+    walk.push(source)
         .map_err(|e| e.message().to_string())?;
-    walk.hide(find(&target)?)
+    walk.hide(target)
         .map_err(|e| e.message().to_string())?;
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
         .map_err(|e| e.message().to_string())?;
@@ -573,6 +617,7 @@ pub fn branch_commits(
         let message = commit.message().unwrap_or("").to_string();
         let (subject, body) = message.split_once('\n').unwrap_or((&message, ""));
         out.push(DraftCommit {
+            short: oid.to_string()[..7].to_string(),
             subject: subject.trim().to_string(),
             body: body.trim().to_string(),
         });

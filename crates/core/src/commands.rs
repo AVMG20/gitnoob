@@ -1619,6 +1619,15 @@ pub fn review_branch_commits(
     review::branch_commits(state, &source, &target)
 }
 
+/// How many files and lines a review from `source` into `target` would change.
+pub fn review_branch_size(
+    state: &AppState,
+    source: String,
+    target: String,
+) -> Result<review::BranchSize, String> {
+    review::branch_size(state, &source, &target)
+}
+
 /// Whether the open repository's remote fits the profile it answers to.
 pub fn profile_match(state: &AppState) -> forge::ProfileMatch {
     forge::profile_match(state)

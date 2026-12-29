@@ -700,6 +700,9 @@ fn a_new_review_is_filled_in_from_the_branchs_own_commits() {
         "oldest first"
     );
     assert_eq!(commits[0].body, "It parses.");
+    assert_eq!(commits[0].short.len(), 7);
+    let size = review::branch_size(&state, "42-parser", "main").unwrap();
+    assert_eq!((size.files, size.additions, size.deletions), (2, 2, 0));
 
     // Measured against the forge's main, not a local one left behind.
     let other = sandbox.elsewhere();
@@ -720,6 +723,12 @@ fn a_new_review_is_filled_in_from_the_branchs_own_commits() {
         vec!["Mine"],
         "the commit pulled from the forge is not this branch's"
     );
+    let size = review::branch_size(&state, "after", "main").unwrap();
+    assert_eq!((size.files, size.additions, size.deletions), (1, 1, 0));
+
+    // What the target did since the two parted is not this branch's change.
+    let size = review::branch_size(&state, "42-parser", "main").unwrap();
+    assert_eq!((size.files, size.additions, size.deletions), (2, 2, 0));
 }
 
 #[test]
