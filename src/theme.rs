@@ -556,11 +556,19 @@ pub fn wants_dark(cx: &App) -> bool {
     }
 }
 
-/// Applies theme + zoom from the settings (call after changing either, or when the system
-/// appearance changes).
+/// The theme's mono size that makes the component library's diff (a review's Files tab) draw its
+/// code at `code` px. It takes the size as a share of a 16px rem, while ours is `BASE_FONT` times
+/// the zoom, so the zoom comes in by itself. Everything else sets `diff_style::code_size`.
+fn diff_mono_size(code: f32) -> f32 {
+    code * 16. / BASE_FONT
+}
+
+/// Applies theme, zoom and code font size from the settings (call after changing one, or when
+/// the system appearance changes).
 pub fn apply(cx: &mut App) {
     let dark = wants_dark(cx);
     let zoom = crate::state::config(cx).global.ui_zoom.clamp(0.7, 1.6);
+    let code = crate::state::config(cx).global.editor_font_size.clamp(9, 24) as f32;
     let config = cx.try_global::<Configs>().map(|c| if dark { c.dark.clone() } else { c.light.clone() });
     Theme::update(cx, |theme| {
         match config {
@@ -570,7 +578,7 @@ pub fn apply(cx: &mut App) {
     });
     Theme::update(cx, |theme| {
         theme.font_size = gpui::px(BASE_FONT * zoom);
-        theme.mono_font_size = gpui::px(13.5 * zoom);
+        theme.mono_font_size = gpui::px(diff_mono_size(code));
         theme.radius = gpui::px(4.);
         theme.radius_lg = gpui::px(6.);
         theme.shadow = false;
@@ -590,6 +598,15 @@ pub fn apply(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reviews_diff_draws_at_the_code_font_size() {
+        // As the library computes it: rem × mono size / 16.
+        for zoom in [1., 1.25] {
+            let drawn = super::BASE_FONT * zoom * super::diff_mono_size(15.) / 16.;
+            assert!((drawn - 15. * zoom).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn built_in_themes_parse() {
         let config: gpui_component::ThemeConfig = serde_json::from_str(super::THEME_JSON).unwrap();

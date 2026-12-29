@@ -110,12 +110,12 @@ pub fn config(cx: &App) -> &Config {
 /// Re-reads the config from the core after a call that changed it (profile switch, open repo).
 pub fn reload_config(cx: &mut App) {
     let config = core(cx).config();
-    let before = (config.global.ui_theme.clone(), config.global.ui_zoom);
+    let before = (config.global.ui_theme.clone(), config.global.ui_zoom, config.global.editor_font_size);
     let old = cx.global::<AppConfig>().0.global.clone();
     let forge_before = forge_print(&cx.global::<AppConfig>().0);
     let forge_after = forge_print(&config);
     cx.set_global(AppConfig(config));
-    if (old.ui_theme, old.ui_zoom) != before {
+    if (old.ui_theme, old.ui_zoom, old.editor_font_size) != before {
         crate::theme::apply(cx);
     }
     // A profile's forge or host changed, or another profile answers now: the open
