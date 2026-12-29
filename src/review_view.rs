@@ -29,6 +29,7 @@ use gpui_component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
 
 actions!(review_view, [ReviewPrevFile, ReviewNextFile]);
@@ -123,6 +124,11 @@ pub struct ReviewView {
     /// Folders folded in the file list's tree.
     pub(crate) rail_collapsed: HashSet<String>,
     pub(crate) rail_scroll: ScrollHandle,
+    /// The file list's width as it was dragged to (design px); 0 = from the pane's width.
+    pub(crate) rail_width: f32,
+    /// Its edge is being dragged, and where that started: pointer and width.
+    pub(crate) rail_edge: Rc<std::cell::Cell<bool>>,
+    pub(crate) rail_grab: (Pixels, f32),
 
     /// The line an inline remark is being written on.
     pub(crate) draft: Option<LineKey>,
@@ -244,6 +250,9 @@ impl ReviewView {
             file_editor: None,
             rail_collapsed: HashSet::new(),
             rail_scroll: ScrollHandle::new(),
+            rail_width: crate::shell_store::get(cx).review_files_width,
+            rail_edge: Default::default(),
+            rail_grab: (px(0.), 0.),
             draft: None,
             draft_input,
             pending: Vec::new(),
@@ -984,7 +993,6 @@ impl ReviewView {
             .map(|d| (d.source_branch.clone(), d.target_branch.clone()))
             .or(self.review.as_ref().map(|r| (r.source_branch.clone(), r.target_branch.clone())))
             .unwrap_or_default();
-        let (adds, dels) = self.files.iter().fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
         let open_threads = self.folded.open_threads();
         let mine = self.me.clone();
         let my_remarks = self.comments.iter().filter(|c| Some(&c.author.login) == mine.as_ref()).count();
@@ -1003,7 +1011,8 @@ impl ReviewView {
             (Tab::Conversation, "Conversation", "message-square", self.folded.talk.len() + open_threads),
             (Tab::Files, "Files", "file-diff", self.files.len()),
             (Tab::Commits, "Commits", "git-commit-horizontal", self.commits.len()),
-            (Tab::Checks, "Checks", check_look(self.status.as_ref().map(|s| s.checks_state.as_str()).unwrap_or("")).icon.trim_start_matches("icons/").trim_end_matches(".svg"), self.status.as_ref().map(|s| s.checks.len()).unwrap_or(0)),
+            // The icon says how they stand; only the failed ones are worth a number.
+            (Tab::Checks, "Checks", check_look(self.status.as_ref().map(|s| s.checks_state.as_str()).unwrap_or("")).icon.trim_start_matches("icons/").trim_end_matches(".svg"), self.status.as_ref().map(|s| s.checks.iter().filter(|k| k.state == "failure").count()).unwrap_or(0)),
         ];
         let checks_tone = check_look(self.status.as_ref().map(|s| s.checks_state.as_str()).unwrap_or("")).tone;
         // A narrow pane: tabs show their icon and count (the name in a tooltip), line 2 wraps.
@@ -1017,6 +1026,41 @@ impl ReviewView {
             None
         };
 
+        let finish = Button::new("rv-finish")
+            .flex_none()
+            .small()
+            .outline()
+            .icon(ico("message-square"))
+            .label(match review_badge {
+                Some((n, _)) if !self.pending.is_empty() && narrow => format!("{n} pending"),
+                Some((n, _)) if !self.pending.is_empty() => format!("Review · {n} pending"),
+                _ => "Review".to_string(),
+            })
+            .disabled(busy || self.number == 0)
+            .on_click(cx.listener(|_, _, window, cx| crate::review_dialogs::open_finish(cx.entity(), window, cx)));
+        let land = (!settled).then(|| {
+            if draft {
+                Button::new("rv-ready")
+                    .flex_none()
+                    .small()
+                    .primary()
+                    .label("Mark ready")
+                    .loading(acting.as_deref() == Some("ready"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.set_draft_state(false, window, cx)))
+            } else {
+                Button::new("rv-merge")
+                    .flex_none()
+                    .small()
+                    .primary()
+                    .icon(ico("git-merge"))
+                    .label("Merge")
+                    .loading(acting.as_deref() == Some("merge"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|_, _, window, cx| crate::review_dialogs::open_merge(cx.entity(), window, cx)))
+            }
+        });
+
         v_flex()
             .flex_none()
             .w_full()
@@ -1026,37 +1070,23 @@ impl ReviewView {
             .px(u(20.))
             .pt(u(14.))
             .gap(u(8.))
-            // Line 1: number, title, state, actions.
+            // Line 1: number, title, actions.
             .child(
                 h_flex()
                     .gap(u(10.))
                     .min_w_0()
                     .child(div().flex_none().text_size(u(18.)).text_color(c.muted).child(review_ref(number, gitlab)))
                     .child(div().flex_1().min_w_0().truncate().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c.text).child(title))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap(u(5.))
-                            .px(u(9.))
-                            .h(u(24.))
-                            .rounded(px(12.))
-                            .bg(state_color.opacity(0.15))
-                            .text_color(state_color)
-                            .text_size(u(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(ico(state_icon).size(u(13.)))
-                            .child(state_label),
-                    )
+                    .child(finish)
+                    .children(land)
                     .child(
                         h_flex()
                             .flex_none()
                             .gap(u(2.))
-                            .child(icon_btn("rv-refresh", "refresh-cw", "Refresh").disabled(busy).on_click(cx.listener(|this, _, _, cx| this.load_all(cx))))
                             .child(icon_btn("rv-open", "external-link", if gitlab { "Open on GitLab" } else { "Open on GitHub" }).on_click({
                                 let url = url.clone();
                                 move |_, _, cx| open_url(&url, cx)
                             }))
-                            .child(icon_btn("rv-checkout", "git-branch", "Check out the branch").on_click(cx.listener(|this, _, window, cx| this.checkout(window, cx))))
                             .child(
                                 icon_btn("rv-more", "ellipsis", "More").dropdown_menu({
                                     let weak = weak.clone();
@@ -1094,6 +1124,12 @@ impl ReviewView {
                                                 w.update(cx, |this, cx| this.checkout(window, cx)).ok();
                                             }
                                         }))
+                                        .item(crate::shell_menu::item("Refresh").icon(ico("refresh-cw")).disabled(busy).on_click({
+                                            let w = w.clone();
+                                            move |_, _, cx| {
+                                                w.update(cx, |this, cx| this.load_all(cx)).ok();
+                                            }
+                                        }))
                                         .separator()
                                         .item(crate::shell_menu::item("Copy the link").icon(ico("link")).on_click({
                                             let url = url.clone();
@@ -1128,7 +1164,7 @@ impl ReviewView {
                             ),
                     ),
             )
-            // Line 2: who, when, where to.
+            // Line 2: how it stands, who, when, where to.
             .child(
                 h_flex()
                     .flex_wrap()
@@ -1137,6 +1173,21 @@ impl ReviewView {
                     .text_size(u(13.))
                     .text_color(c.muted)
                     .min_w_0()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(u(5.))
+                            .px(u(8.))
+                            .h(u(22.))
+                            .mr(u(2.))
+                            .rounded(px(11.))
+                            .bg(state_color.opacity(0.15))
+                            .text_color(state_color)
+                            .text_size(u(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(ico(state_icon).size(u(13.)))
+                            .child(state_label),
+                    )
                     .when_some(author, |el, a| {
                         el.child(initials_avatar(if a.name.is_empty() { &a.login } else { &a.name }, 20., cx))
                             .child(div().text_color(c.text).child(a.login.clone()))
@@ -1146,17 +1197,11 @@ impl ReviewView {
                     .child(div().font_family(mono.clone()).text_size(u(12.5)).text_color(c.text).child(source))
                     .child(ico("arrow-right").size(u(12.)))
                     .child(div().font_family(mono).text_size(u(12.5)).text_color(c.text).child(target))
-                    .when(!self.files.is_empty(), |el| {
-                        el.child("·")
-                            .child(format!("{} file{}", self.files.len(), if self.files.len() == 1 { "" } else { "s" }))
-                            .child(div().text_color(c.success).child(format!("+{adds}")))
-                            .child(div().text_color(c.danger).child(format!("−{dels}")))
-                    })
                     .when(open_threads > 0, |el| {
                         el.child("·").child(div().text_color(c.warning).child(format!("{open_threads} open thread{}", if open_threads == 1 { "" } else { "s" })))
                     }),
             )
-            // Line 3: tabs, then Review and Merge.
+            // Line 3: tabs.
             .child(
                 h_flex()
                     .h(u(40.))
@@ -1178,7 +1223,7 @@ impl ReviewView {
                             .child(ico(icon).size(u(14.)).text_color(icon_color))
                             .when(!narrow, |el| el.child(label))
                             .when(narrow, |el| el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label).build(window, cx)))
-                            .when(count > 0, |el| el.child(count_badge(count, active, cx)))
+                            .when(count > 0, |el| el.child(div().text_size(u(12.5)).text_color(if tab == Tab::Checks { c.danger } else { c.muted }).child(count.to_string())))
                             .flex_none()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 // The page takes the keys (↑ ↓ and Tab in Files).
@@ -1186,48 +1231,6 @@ impl ReviewView {
                                 this.select_tab(tab, cx);
                             }))
                     })))
-                    .child(
-                        Button::new("rv-finish")
-                            .flex_none()
-                            .small()
-                            .outline()
-                            .icon(ico("message-square"))
-                            .label(match review_badge {
-                                Some((n, _)) if !self.pending.is_empty() && narrow => format!("{n} pending"),
-                                Some((n, _)) if !self.pending.is_empty() => format!("Review · {n} pending"),
-                                _ => "Review".to_string(),
-                            })
-                            .disabled(busy || self.number == 0)
-                            .on_click(cx.listener(|_, _, window, cx| crate::review_dialogs::open_finish(cx.entity(), window, cx))),
-                    )
-                    .when(!settled, |el| {
-                        if draft {
-                            el.child(
-                                Button::new("rv-ready")
-                                    .flex_none()
-                                    .small()
-                                    .primary()
-                                    .label("Mark ready")
-                                    .loading(acting.as_deref() == Some("ready"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.set_draft_state(false, window, cx))),
-                            )
-                        } else {
-                            el.child(
-                                Button::new("rv-merge")
-                                    .flex_none()
-                                    .small()
-                                    .primary()
-                                    .icon(ico("git-merge"))
-                                    .label("Merge")
-                                    .loading(acting.as_deref() == Some("merge"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|_, _, window, cx| {
-                                        crate::review_dialogs::open_merge(cx.entity(), window, cx);
-                                    })),
-                            )
-                        }
-                    }),
             )
     }
 

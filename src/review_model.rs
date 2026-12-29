@@ -34,9 +34,6 @@ impl Folded {
     pub fn open_threads(&self) -> usize {
         self.diff_threads().filter(|t| !t.root.resolved).count()
     }
-    pub fn resolved_threads(&self) -> usize {
-        self.diff_threads().filter(|t| t.root.resolved).count()
-    }
     /// Remarks on one file (threads and their replies).
     pub fn count_for(&self, path: &str) -> usize {
         self.by_line.iter().filter(|(k, _)| k.0 == path).map(|(_, ts)| ts.iter().map(Thread::len).sum::<usize>()).sum()

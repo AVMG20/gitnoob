@@ -379,28 +379,15 @@ impl ReviewView {
         let Some(detail) = self.detail.clone() else {
             return card(cx).p(u(16.)).gap(u(10.)).child(skeleton_bar(220., cx)).child(skeleton_bar(420., cx)).child(skeleton_bar(360., cx)).into_any_element();
         };
-        let name = if detail.author.name.is_empty() { detail.author.login.clone() } else { detail.author.name.clone() };
+        // Who opened it and when is in the header right above.
         card(cx)
-            .child(
-                h_flex()
-                    .gap(u(8.))
-                    .px(u(14.))
-                    .py(u(10.))
-                    .border_b_1()
-                    .border_color(c.border)
-                    .bg(c.sidebar)
-                    .rounded_t(px(6.))
-                    .child(initials_avatar(&name, 24., cx))
-                    .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).child(detail.author.login.clone()))
-                    .child(div().text_size(u(12.5)).text_color(c.muted).child(format!("opened this {}", when(&detail.created_at))))
-                    .child(div().flex_1())
-                    .child(icon_btn("rv-edit", "pencil", "Edit title and description").on_click(cx.listener(|this, _, window, cx| this.begin_edit(window, cx)))),
-            )
-            .child(div().px(u(16.)).py(u(14.)).child(if detail.body.trim().is_empty() {
+            .relative()
+            .child(div().px(u(16.)).py(u(14.)).pr(u(48.)).child(if detail.body.trim().is_empty() {
                 div().text_size(u(13.5)).text_color(c.muted).child("No description.").into_any_element()
             } else {
                 markdown("rv-description", &detail.body).into_any_element()
             }))
+            .child(div().absolute().top(u(8.)).right(u(8.)).child(icon_btn("rv-edit", "pencil", "Edit title and description").on_click(cx.listener(|this, _, window, cx| this.begin_edit(window, cx)))))
             .into_any_element()
     }
 
@@ -608,8 +595,6 @@ impl ReviewView {
                     .text_color(c.muted)
                     .pt(u(12.))
                     .when_some(detail.as_ref().and_then(|d| d.milestone.clone()), |el, m| el.child(fact("milestone", m, cx)))
-                    .when_some(detail.as_ref(), |el, d| el.child(fact("message-square", format!("{} comment{}", d.comments, if d.comments == 1 { "" } else { "s" }), cx)))
-                    .child(fact("list-checks", format!("{} open · {} settled", self.folded.open_threads(), self.folded.resolved_threads()), cx))
                     .when_some(detail.as_ref(), |el, d| el.child(fact("clock", format!("Updated {}", when(&d.updated_at)), cx)))
                     .when(!url.is_empty(), |el| {
                         el.child(

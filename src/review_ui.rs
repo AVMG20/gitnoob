@@ -134,24 +134,6 @@ pub fn skeleton_bar(width: f32, cx: &App) -> Div {
     div().h(u(12.)).w(u(width)).rounded(px(3.)).bg(ui(cx).elevated)
 }
 
-/// A count badge ("12") next to a tab label.
-pub fn count_badge(n: usize, active: bool, cx: &App) -> Div {
-    let c = ui(cx);
-    div()
-        .flex_none()
-        .px(u(6.))
-        .h(u(18.))
-        .min_w(u(18.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.))
-        .bg(if active { c.accent_soft } else { c.elevated })
-        .text_color(if active { c.text } else { c.muted })
-        .text_size(u(11.5))
-        .child(n.to_string())
-}
-
 /// Copies text to the clipboard.
 pub fn copy(text: impl Into<String>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));

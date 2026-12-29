@@ -103,6 +103,9 @@ fn main() {
             cx.new(|cx| Root::new(view, window, cx))
         });
         screenshot::after_open(window, cx);
-        cx.activate(true);
+        // A screenshot run stays behind: it must not catch what is being typed elsewhere.
+        if std::env::var_os("GITNOOB_SCREENSHOT").is_none() {
+            cx.activate(true);
+        }
     });
 }

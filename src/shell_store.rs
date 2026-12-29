@@ -12,6 +12,8 @@ use std::path::PathBuf;
 pub struct UiState {
     pub sidebar_width: f32,
     pub right_width: f32,
+    /// The file list beside a review's diff (design px); 0 = from the pane's width.
+    pub review_files_width: f32,
     pub sidebar_hidden: bool,
     pub right_hidden: bool,
     /// "branches" | "files"
@@ -95,6 +97,7 @@ impl Default for UiState {
         UiState {
             sidebar_width: 260.,
             right_width: 340.,
+            review_files_width: 0.,
             sidebar_hidden: false,
             right_hidden: false,
             sidebar_mode: "branches".into(),
