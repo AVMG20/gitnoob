@@ -5,7 +5,8 @@
 //! overrides in `config.global.shortcuts` keep working; `to_gpui` turns them into GPUI
 //! keystrokes (`cmd-shift-p`).
 use crate::actions::*;
-use gpui::{Action, App, KeyBinding, NoAction};
+use crate::editor::{DeleteLine, DuplicateLine, MoveLineDown, MoveLineUp, SelectAllOccurrences, SelectNextOccurrence, ToggleComment, UnselectOccurrence};
+use gpui::{Action, App, KeyBinding, NoAction, Unbind};
 
 pub struct Shortcut {
     pub id: &'static str,
@@ -25,6 +26,9 @@ macro_rules! sc {
     ($id:expr, $keys:expr, $label:expr, $group:expr, $action:expr) => {
         Shortcut { id: $id, keys: $keys, label: $label, group: $group, action: Some(|| Box::new($action)), context: None }
     };
+    ($id:expr, $keys:expr, $label:expr, $group:expr, $action:expr, $context:expr) => {
+        Shortcut { id: $id, keys: $keys, label: $label, group: $group, action: Some(|| Box::new($action)), context: Some($context) }
+    };
 }
 
 const REPO: &str = "Repository";
@@ -33,6 +37,10 @@ const GRAPH: &str = "The commit list";
 const DIFF: &str = "Changes and diffs";
 const FILES: &str = "Files and editing";
 const WINDOW: &str = "Projects and windows";
+const EDITOR: &str = "In the editor";
+/// The key context of the editor's text. As deep as gpui-component's own, so these win from its keys.
+const TEXT: &str = "FileEditor > Input";
+const MAC: bool = cfg!(target_os = "macos");
 
 pub const SHORTCUTS: &[Shortcut] = &[
     sc!("repo.fetch", "mod+alt+f", "Fetch every remote", REPO, Fetch),
@@ -74,7 +82,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     sc!("scratch.new", "mod+n", "New scratch file", FILES, NewScratch),
     sc!("file.line", "mod+g", "Go to line", FILES),
     sc!("file.jump", "mod+j", "Go to definition, or list the usages", FILES),
-    sc!("file.mode", "mod+d", "Switch an open file between Diff and File", FILES),
+    sc!("file.mode", "mod+shift+d", "Switch an open file between Diff and File", FILES),
     sc!("nav.back", "mod+[", "Go back to where you were", FILES, GoBack),
     sc!("nav.forward", "mod+]", "Go forward again", FILES, GoForward),
     sc!("graph.show", "Escape", "Back to the graph", FILES),
@@ -94,6 +102,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
     sc!("zoom.out", "mod+-", "Make everything smaller", WINDOW, ZoomOut),
     sc!("zoom.reset", "mod+0", "Back to the standard size", WINDOW, ZoomReset),
     sc!("help.shortcuts", "mod+/", "Keyboard shortcuts", WINDOW, OpenShortcuts),
+    // Last, so that in the editor these win from the same keys above (⌘/).
+    sc!("editor.duplicate", "mod+d", "Duplicate the line, or the selection", EDITOR, DuplicateLine, TEXT),
+    sc!("editor.deleteLine", if MAC { "mod+backspace" } else { "mod+shift+k" }, "Delete the line", EDITOR, DeleteLine, TEXT),
+    sc!("editor.lineUp", "alt+shift+ArrowUp", "Move the line up", EDITOR, MoveLineUp, TEXT),
+    sc!("editor.lineDown", "alt+shift+ArrowDown", "Move the line down", EDITOR, MoveLineDown, TEXT),
+    sc!("editor.comment", "mod+/", "Comment or uncomment the line", EDITOR, ToggleComment, TEXT),
+    sc!("editor.selectNext", "alt+j", "Select the next occurrence too, or the word at the caret", EDITOR, SelectNextOccurrence, TEXT),
+    sc!("editor.unselectNext", "alt+shift+j", "Let go of the occurrence selected last", EDITOR, UnselectOccurrence, TEXT),
+    sc!("editor.selectAll", if MAC { "ctrl+mod+g" } else { "ctrl+alt+shift+j" }, "Select every occurrence", EDITOR, SelectAllOccurrences, TEXT),
+    sc!("editor.addCaret", "alt+click", "Add a caret, or take one away", EDITOR),
 ];
 
 /// Ids whose keys cannot be moved (gestures, ranges, keys owned by a view).
@@ -248,12 +266,14 @@ pub fn rebind(id: &str, old: &str, new: &str, cx: &mut App) {
     let Some(action) = s.action else { return };
     let mut bindings = Vec::new();
     if let Some(k) = to_gpui(old)
-        && let Some(b) = load(&k, Box::new(NoAction), None, cx)
+        // In the editor only this action lets go of the key: what the text does with it by itself
+        // comes back.
+        && let Some(b) = load(&k, if s.context.is_some() { Box::new(Unbind(action().name().into())) } else { Box::new(NoAction) }, s.context, cx)
     {
         bindings.push(b);
     }
     if let Some(k) = to_gpui(new)
-        && let Some(b) = load(&k, action(), None, cx)
+        && let Some(b) = load(&k, action(), s.context, cx)
     {
         bindings.push(b);
     }

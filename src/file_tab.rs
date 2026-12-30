@@ -23,7 +23,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         cx.bind_keys([
-            KeyBinding::new("cmd-d", ToggleMode, Some("FileTab")),
+            // ⌘D is the editor's: it duplicates the line (`shortcuts.rs`).
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, ToggleMode, Some("FileTab")),
             // Tab switches too, except while typing in the editor (its own Tab indents).
             KeyBinding::new("tab", TabMode, Some("FileTab")),
             // In a read-only editor (a commit's file) Tab switches back to Diff instead of indenting.

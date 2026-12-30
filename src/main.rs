@@ -14,6 +14,7 @@ mod diff_model;
 mod diff_style;
 mod diff_view;
 mod editor;
+mod editor_keys;
 mod editor_lang;
 mod file_tab;
 mod graph;

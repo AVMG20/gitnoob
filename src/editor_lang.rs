@@ -207,6 +207,46 @@ pub fn for_path(path: &str) -> &'static str {
     }
 }
 
+/// The comment marks (opening, closing) for a line of `path` that has `before` in front of it.
+/// Files that hold more than one language go by the block the line is in.
+pub fn comment_marks(path: &str, before: &str) -> Option<(&'static str, &'static str)> {
+    const SLASHES: Option<(&str, &str)> = Some(("//", ""));
+    const HASH: Option<(&str, &str)> = Some(("#", ""));
+    const BLOCK: Option<(&str, &str)> = Some(("/*", "*/"));
+    const MARKUP: Option<(&str, &str)> = Some(("<!--", "-->"));
+    let inside = |open: &str, close: &str| before.rfind(open) > before.rfind(close);
+    let markup = || {
+        if inside("<script", "</script") {
+            SLASHES
+        } else if inside("<style", "</style") {
+            BLOCK
+        } else {
+            MARKUP
+        }
+    };
+    let lower = path.to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    match for_path(path) {
+        "rust" | "blood" | "typescript" | "tsx" | "javascript" | "go" => SLASHES,
+        "php" if inside("<?", "?>") => SLASHES,
+        "php" if lower.ends_with(".blade.php") => Some(("{{--", "--}}")),
+        // The first line of a class file is `<?php` itself.
+        "php" => markup(),
+        "html" => markup(),
+        "xml" | "markdown" => MARKUP,
+        "css" => BLOCK,
+        "python" | "toml" | "yaml" | "bash" | "dockerfile" | "dotenv" => HASH,
+        "json" => matches!(ext, "jsonc" | "json5").then_some(("//", "")),
+        _ => match ext {
+            "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "java" | "kt" | "kts" | "swift" | "scala" | "dart" | "groovy" | "gradle" | "zig" | "proto" => SLASHES,
+            "sql" | "lua" | "hs" => Some(("--", "")),
+            "rb" | "pl" | "r" | "ex" | "exs" | "conf" | "tf" | "nix" | "graphql" | "properties" | "gitignore" | "gitattributes" | "dockerignore" | "editorconfig" => HASH,
+            "ini" => Some((";", "")),
+            _ => None,
+        },
+    }
+}
+
 /// A human name for the header ("Rust", "PHP template"...).
 pub fn display_name(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
@@ -280,6 +320,20 @@ mod tests {
         assert_eq!(for_path("README"), "text");
         assert_eq!(display_name("welcome.blade.php"), "Blade");
         assert_eq!(display_name("logo.svg"), "SVG");
+    }
+
+    #[::core::prelude::v1::test]
+    fn comment_marks_go_by_the_block() {
+        assert_eq!(comment_marks("a.rs", ""), Some(("//", "")));
+        assert_eq!(comment_marks("a.php", "<?php\n"), Some(("//", "")));
+        assert_eq!(comment_marks("a.phtml", "<?php $a ?>\n"), Some(("<!--", "-->")));
+        assert_eq!(comment_marks("a.blade.php", "<div>\n"), Some(("{{--", "--}}")));
+        assert_eq!(comment_marks("a.vue", "<script setup>\n"), Some(("//", "")));
+        assert_eq!(comment_marks("a.vue", "<script></script>\n<style>\n"), Some(("/*", "*/")));
+        assert_eq!(comment_marks("a.vue", "<template>\n"), Some(("<!--", "-->")));
+        assert_eq!(comment_marks("a.yml", ""), Some(("#", "")));
+        assert_eq!(comment_marks("a.json", ""), None);
+        assert_eq!(comment_marks("LICENSE", ""), None);
     }
 
     /// The app's dark syntax theme.

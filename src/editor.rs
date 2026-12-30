@@ -6,6 +6,7 @@ use crate::blame::{BlameColumn, BlameEvent};
 use crate::code_nav;
 use crate::diff_find::{FindBar, FindEvent};
 use crate::diff_style::{code_font, code_size, icon, work};
+use crate::editor_keys::{self, Change as KeyChange, Sel};
 use crate::project::{Project, ProjectEvent};
 use crate::theme::{u, ui};
 use crate::views::CenterItem;
@@ -23,6 +24,8 @@ use gpui_component::{Sizable as _, h_flex};
 use std::time::Duration;
 
 actions!(file_editor, [SaveNow, NextChange, PreviousChange, GoToLine, CloseCard]);
+// Bound in `shortcuts.rs`, so they can be moved in Settings.
+actions!(file_editor, [DuplicateLine, DeleteLine, MoveLineUp, MoveLineDown, ToggleComment, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 fn bind_keys(cx: &mut App) {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -153,6 +156,9 @@ pub struct FileEditor {
     /// Gray for unused private code, a dotted underline for unused public code.
     unused: Option<gpui_component::input::TextDecorationCollection>,
     unused_seq: u64,
+    /// The word "select next occurrence" picked at the caret: only whole words match it from then
+    /// on. A selection made by hand matches inside words too.
+    picked_word: Option<std::ops::Range<usize>>,
     _subs: Vec<Subscription>,
 }
 
@@ -246,6 +252,7 @@ impl FileEditor {
             editorconfig: Default::default(),
             unused: None,
             unused_seq: 0,
+            picked_word: None,
             _subs: subs,
         };
         // A scratch is in no project, so its names lead nowhere.
@@ -875,6 +882,87 @@ impl FileEditor {
         cx.notify();
     }
 
+    // --- line and multi-caret keys (`editor_keys.rs`) ----------------------------------------
+
+    /// Runs one of the editing keys. They also match while the find bar or the go-to-line box has
+    /// the focus, and in a file that is read-only: the key is passed on there.
+    fn edit_key(&mut self, f: impl FnOnce(&str, &[Sel]) -> Option<KeyChange>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.loaded || !self.focus.is_focused(window) || self.save_state == SaveState::ReadOnly {
+            cx.propagate();
+            return;
+        }
+        self.state.update(cx, |s, cx| {
+            let sels = s.selections();
+            let rope = s.text().clone();
+            let Some(change) = f(&rope.to_string(), &sels) else { return };
+            // Setting the selection ends the run of typing, so this is an undo step of its own.
+            s.set_selections(sels, cx);
+            let range = lsp_types::Range { start: rope.offset_to_position(change.range.start), end: rope.offset_to_position(change.range.end) };
+            s.apply_lsp_edits(&vec![lsp_types::TextEdit { range, new_text: change.text }], window, cx);
+            s.set_selections(change.sels, cx);
+        });
+        self.update_caret(cx);
+    }
+
+    fn toggle_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path().to_string();
+        self.edit_key(|text, sels| editor_keys::toggle_comment(text, sels, |at| crate::editor_lang::comment_marks(&path, &text[..at])), window, cx);
+    }
+
+    /// The word at each caret first when nothing is selected, then one more occurrence each time,
+    /// or all of them at once.
+    fn select_occurrence(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        let picked = &mut self.picked_word;
+        self.state.update(cx, |s, cx| {
+            let text = s.text().to_string();
+            let mut sels = s.selections();
+            if sels[0].0.is_empty() {
+                let Some(word) = editor_keys::word_at(&text, sels[0].0.start) else { return };
+                *picked = Some(word);
+                for (r, _) in &mut sels {
+                    if r.start == r.end {
+                        *r = editor_keys::word_at(&text, r.start).unwrap_or(r.clone());
+                    }
+                }
+                s.set_selections(sels.clone(), cx);
+                if !all {
+                    return;
+                }
+            }
+            let whole = picked.as_ref() == Some(&sels[0].0);
+            if all {
+                s.set_selections(editor_keys::all_occurrences(&text, sels[0].clone(), whole), cx);
+            } else if let Some(next) = editor_keys::next_occurrence(&text, &sels, whole) {
+                s.add_selection(next, cx);
+            }
+        });
+        self.update_caret(cx);
+        cx.notify();
+    }
+
+    fn unselect_occurrence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.state.update(cx, |s, cx| {
+            let mut sels = s.selections();
+            let Some(last) = editor_keys::last_added(&sels) else { return };
+            sels.remove(last);
+            // Put in last, the one before it is what the view scrolls to.
+            let before = editor_keys::last_added(&sels).map(|i| sels.remove(i).0);
+            s.set_selections(sels, cx);
+            if let Some(r) = before {
+                s.add_selection(r, cx);
+            }
+            cx.notify();
+        });
+    }
+
     /// Opens the change card for the change covering `row` (0-based).
     fn open_card_at(&mut self, row: usize, cx: &mut Context<Self>) {
         self.card = self.changes.iter().position(|c| row >= c.start && row < c.start + c.len.max(1));
@@ -1408,6 +1496,14 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &NextChange, window, cx| this.step_change(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, window, cx| this.step_change(-1, window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto(window, cx)))
+            .on_action(cx.listener(|this, _: &DuplicateLine, window, cx| this.edit_key(editor_keys::duplicate, window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteLine, window, cx| this.edit_key(editor_keys::delete_lines, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveLineUp, window, cx| this.edit_key(|t, s| editor_keys::move_lines(t, s, true), window, cx)))
+            .on_action(cx.listener(|this, _: &MoveLineDown, window, cx| this.edit_key(|t, s| editor_keys::move_lines(t, s, false), window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleComment, window, cx| this.toggle_comment(window, cx)))
+            .on_action(cx.listener(|this, _: &SelectNextOccurrence, window, cx| this.select_occurrence(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectAllOccurrences, window, cx| this.select_occurrence(true, window, cx)))
+            .on_action(cx.listener(|this, _: &UnselectOccurrence, window, cx| this.unselect_occurrence(window, cx)))
             .on_action(cx.listener(|this, _: &gpui_component::input::Search, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &CloseCard, window, cx| {
                 if this.find.is_some() {
