@@ -1637,6 +1637,15 @@ pub fn commit_prompt(ai: &config::Ai) -> String {
     }
 }
 
+/// The instructions a pull or merge request is written under. An empty box
+/// means the default, as it does for [`commit_prompt`].
+pub fn review_prompt(ai: &config::Ai) -> String {
+    match ai.review_prompt.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ => DEFAULT_REVIEW_PROMPT.to_string(),
+    }
+}
+
 /// Writes the title and description of a review from the commits behind it.
 ///
 /// The commits are the argument the branch is making, in the author's own
@@ -1700,7 +1709,8 @@ pub async fn review_message(
         if truncated { " (truncated)" } else { "" }
     );
 
-    let answer = complete(state, REVIEW_SYSTEM, prompt).await?;
+    let system = review_prompt(&state.config().global.ai);
+    let answer = complete(state, &system, prompt).await?;
     Ok(split_message(&answer))
 }
 
@@ -1985,10 +1995,10 @@ and nothing else: no preamble, no markdown, no code fences, no quotes.
 Line 1 is the message, and usually the whole of it: imperative mood, no \
 trailing period, under 72 characters, specific about what changed.
 
-Add a body only where the summary cannot carry the change on its own. When you \
-do, leave a blank line after the summary and keep it to one or two sentences \
-on WHY. Most commits need no body at all. Never list the files, never restate \
-the diff, never pad.";
+Most commits need no body at all. Add a body only where the reason for the \
+change matters and the summary does not show it: a blank line, then one short \
+sentence on WHY, two at most. Never list the files, never restate the diff or \
+the summary, never pad.";
 
 /// Kept for the settings that were written before the box existed: a config
 /// that said `conventional` is migrated into the box with this text, so the
@@ -2004,30 +2014,25 @@ mood, no trailing period, under 72 characters total.
 Then a blank line, then one to three sentences on WHY the change was made. \
 Skip the body for a trivial change. Do not list files.";
 
-const REVIEW_SYSTEM: &str = "\
-You write the title and description of a pull request, for the reviewer who \
-has to read it. Reply with the text and nothing else: no preamble, no code \
-fences, no quotes.
+/// What the model is told for a pull or merge request until the settings box
+/// says otherwise. Short and without sections: a template with headings gets
+/// every heading filled in, whether or not there is anything to put there.
+pub const DEFAULT_REVIEW_PROMPT: &str = "\
+You write the title and description of a pull request. Reply with the text \
+and nothing else: no preamble, no code fences, no quotes.
 
 Line 1 is the title: what the branch does as a whole, imperative mood, no \
-trailing period, under 70 characters. It is not a list of the commits; if they \
-are one piece of work, name the piece. Never prefix it with the branch name or \
-a ticket number that is already in the branch name.
+trailing period, under 70 characters. Leave out the branch name and any ticket \
+number in it.
 
-Then a blank line, then the description in plain GitHub-flavoured markdown, \
-usually 60 to 200 words:
+Then a blank line, then the description: one to three short, plain sentences on \
+what changes and why. When the branch holds several separate changes, write one \
+sentence and then up to five short bullets, one per change. When the title \
+already says it all, reply with the title alone.
 
-- A short paragraph on WHY the change was made and what problem it solves.
-- A `## What changed` list of the substantial changes, one line each, only \
-where there is more than one worth separating. Group by intent, not by file, \
-and leave out anything mechanical.
-- A `## How to test` list, only when there is something a reviewer should \
-actually run or click.
-
-Write what the commits and the file list support and nothing more. Do not \
-invent tickets, screenshots, breaking changes or migration steps. Do not \
-thank anyone, do not summarise your own summary, and do not add a checklist \
-the project has not asked for.";
+No headings, no test instructions, no checklists, no file names, no closing \
+summary. Never repeat the title. Say only what the commits support, and stop \
+when it is said.";
 
 const CONFLICT_SYSTEM: &str = "\
 You resolve a single git merge conflict.
@@ -2082,6 +2087,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(commit_prompt(&ai), "Only ever write one line.");
+    }
+
+    #[test]
+    fn the_review_box_works_like_the_commit_one() {
+        let mut ai = config::Ai::default();
+        assert_eq!(review_prompt(&ai), DEFAULT_REVIEW_PROMPT);
+
+        ai.review_prompt = Some("  \n ".to_string());
+        assert_eq!(review_prompt(&ai), DEFAULT_REVIEW_PROMPT);
+
+        ai.review_prompt = Some("  One sentence.  ".to_string());
+        assert_eq!(review_prompt(&ai), "One sentence.");
+        assert_eq!(commit_prompt(&ai), DEFAULT_COMMIT_PROMPT);
+    }
+
+    #[test]
+    fn the_default_review_has_no_sections_to_fill_in() {
+        assert!(!DEFAULT_REVIEW_PROMPT.contains("##"));
+        assert!(DEFAULT_REVIEW_PROMPT.contains("no test instructions"));
     }
 
     #[test]

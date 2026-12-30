@@ -82,6 +82,7 @@ pub const SETTINGS: &[Setting] = &[
     setting!("ai.tokens", "ai", "", "Answer length", "Tokens, thinking included", "max tokens limit openrouter"),
     setting!("ai.prompt", "ai", "", "Commit message instructions", "", "prompt ai template commit message generate"),
     setting!("ai.ticket", "ai", "", "Put the ticket from the branch name in front", "feature/ABC-12-login → “ABC-12 …”", "jira ticket issue prefix commit message"),
+    setting!("ai.review_prompt", "ai", "", "Pull / merge request instructions", "", "prompt ai template pull merge request pr mr review title description generate"),
     setting!("theme", "appearance", "", "Theme", "", "dark light system mode colors colours appearance"),
     setting!("zoom", "appearance", "", "Zoom", "⌘= / ⌘- / ⌘0 anywhere", "font size scale bigger larger smaller text ui"),
     setting!("avatars", "appearance", "", "Show avatars", "", "pictures gravatar faces photos"),
@@ -240,6 +241,7 @@ pub struct SettingsView {
     openrouter_key: Entity<InputState>,
     openrouter_saved: bool,
     prompt: Entity<TextareaState>,
+    review_prompt: Entity<TextareaState>,
     shortcut_filter: Entity<InputState>,
     recording: Option<&'static str>,
     update: Option<Result<Option<gitnoob_core::update::Update>, String>>,
@@ -266,6 +268,7 @@ impl SettingsView {
         let g = state::config(cx).global.clone();
         let openrouter_key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-or-…").masked(true));
         let prompt = cx.new(|cx| TextareaState::new(window, cx).rows(6).default_value(g.ai.commit_prompt.clone().unwrap_or_else(|| gitnoob_core::ai::DEFAULT_COMMIT_PROMPT.to_string())));
+        let review_prompt = cx.new(|cx| TextareaState::new(window, cx).rows(6).default_value(g.ai.review_prompt.clone().unwrap_or_else(|| gitnoob_core::ai::DEFAULT_REVIEW_PROMPT.to_string())));
         let shortcut_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter shortcuts…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let subs = vec![
@@ -292,6 +295,13 @@ impl SettingsView {
                     set_global(cx, |g| g.ai.commit_prompt = Some(v).filter(|s| !s.trim().is_empty() && s.trim() != default));
                 }
             }),
+            cx.subscribe_in(&review_prompt, window, |_: &mut SettingsView, input, ev: &InputEvent, _, cx| {
+                if let InputEvent::Blur = ev {
+                    let v = input.read(cx).value().to_string();
+                    let default = gitnoob_core::ai::DEFAULT_REVIEW_PROMPT.trim();
+                    set_global(cx, |g| g.ai.review_prompt = Some(v).filter(|s| !s.trim().is_empty() && s.trim() != default));
+                }
+            }),
             cx.subscribe_in(&openrouter_key, window, |this, input, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.save_openrouter(input.read(cx).value().to_string(), window, cx);
@@ -311,6 +321,7 @@ impl SettingsView {
             openrouter_key,
             openrouter_saved: false,
             prompt,
+            review_prompt,
             shortcut_filter,
             recording: None,
             update: None,
@@ -896,6 +907,31 @@ impl SettingsView {
                 )
             }
             "ai.ticket" => toggle(g.commit.ticket_prefix, |g, v| g.commit.ticket_prefix = v),
+            "ai.review_prompt" => {
+                let default_prompt = gitnoob_core::ai::DEFAULT_REVIEW_PROMPT.to_string();
+                let custom = g.ai.review_prompt.is_some();
+                Body::Block(
+                    v_flex()
+                        .pt(u(8.))
+                        .gap(u(8.))
+                        .child(
+                            h_flex()
+                                .min_h(u(28.))
+                                .gap(u(8.))
+                                .child(div().text_size(u(14.)).child(s.label))
+                                .child(div().flex_1())
+                                .when(custom, |el| {
+                                    el.child(Button::new("review-prompt-reset").label("Reset").ghost().small().tooltip("Put the built-in instructions back").on_click(cx.listener(move |this, _, window, cx| {
+                                        let d = default_prompt.clone();
+                                        this.review_prompt.update(cx, |i, cx| i.set_value(d, window, cx));
+                                        set_global(cx, |g| g.ai.review_prompt = None);
+                                    })))
+                                }),
+                        )
+                        .child(Textarea::new(&self.review_prompt).h(u(160.)))
+                        .into_any_element(),
+                )
+            }
             "theme" => {
                 let ix = match g.ui_theme.as_str() {
                     "dark" => 0,

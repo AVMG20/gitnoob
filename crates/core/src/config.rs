@@ -414,6 +414,9 @@ pub struct Ai {
     /// built-in default, which is what a fresh config carries.
     #[serde(default)]
     pub commit_prompt: Option<String>,
+    /// The same for the title and description of a pull or merge request.
+    #[serde(default)]
+    pub review_prompt: Option<String>,
 }
 
 impl Ai {
@@ -563,6 +566,7 @@ impl Default for Ai {
             reasoning: default_reasoning(),
             commit_style: default_commit_style(),
             commit_prompt: None,
+            review_prompt: None,
         }
     }
 }
