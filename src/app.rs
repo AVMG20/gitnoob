@@ -854,11 +854,7 @@ impl GitnoobApp {
 
     fn sidebar_mode(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
-        let m = mode.to_string();
-        shell_store::update(cx, |s| {
-            s.sidebar_mode = m;
-            s.sidebar_hidden = false;
-        });
+        shell_store::update(cx, |s| s.sidebar_hidden = false);
         if let Some(ix) = self.active {
             self.tabs[ix].sidebar.update(cx, |s, cx| s.set_mode(mode, window, cx));
         }

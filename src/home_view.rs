@@ -220,7 +220,7 @@ impl HomeView {
         let repos: Vec<RepoCard> = self
             .summary
             .as_ref()
-            .map(|s| s.repos.iter().filter(|r| words.iter().all(|w| format!("{} {}", r.name, r.path).to_lowercase().contains(w))).cloned().collect())
+            .map(|s| s.repos.iter().filter(|r| words.iter().all(|w| format!("{} {}", crate::shell_store::project_name(cx, &r.path), r.path).to_lowercase().contains(w))).cloned().collect())
             .unwrap_or_default();
         let total = self.summary.as_ref().map(|s| s.repos.len()).unwrap_or(0);
         let mono = cx.theme().mono_font_family.clone();
@@ -235,7 +235,8 @@ impl HomeView {
             let path = r.path.clone();
             let forget_path = r.path.clone();
             let exists = r.exists;
-            let tint = hsla(crate::review_model::hue(&r.name), 0.45, 0.55, 1.);
+            let name = crate::shell_store::project_name(cx, &r.path);
+            let tint = hsla(crate::review_model::hue(&name), 0.45, 0.55, 1.);
             list = list.child(
                 h_flex()
                     .id(("home-repo", ix))
@@ -258,7 +259,7 @@ impl HomeView {
                             .justify_center()
                             .text_size(u(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(r.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+                            .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
                     )
                     .child(
                         v_flex()
@@ -267,7 +268,7 @@ impl HomeView {
                             .child(
                                 h_flex()
                                     .gap(u(8.))
-                                    .child(div().text_size(u(14.)).text_color(c.text).child(r.name.clone()))
+                                    .child(div().text_size(u(14.)).text_color(c.text).child(name.clone()))
                                     .child(if exists {
                                         div().px(u(6.)).h(u(18.)).flex().items_center().rounded(px(3.)).bg(c.elevated).font_family(mono.clone()).text_size(u(11.5)).text_color(c.muted).child(r.branch.clone())
                                     } else {
@@ -289,7 +290,7 @@ impl HomeView {
                     .when(!is_open, |el| {
                         el.child(
                             div().invisible().group_hover("home-repo", |s| s.visible()).child(
-                                icon_btn(("home-forget", ix), "x", format!("Take {} off the list", r.name)).on_click(cx.listener(move |this, _, _, cx| {
+                                icon_btn(("home-forget", ix), "x", format!("Take {name} off the list")).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.forget(forget_path.clone(), cx);
                                 })),
@@ -344,22 +345,23 @@ impl HomeView {
         if let Some(summary) = &self.summary {
             for (rix, r) in summary.repos.iter().enumerate().filter(|(_, r)| r.exists) {
                 let path = r.path.clone();
+                let name = crate::shell_store::project_name(cx, &r.path);
                 let id = |n: usize| rix * 100 + n;
                 if !r.gone.is_empty() && r.dirty == 0 && r.ahead == 0 && r.behind == 0 && false {
                     continue;
                 }
                 if r.dirty > 0 {
                     let p = path.clone();
-                    rows.push(need_row("pencil", Tone::Wait, format!("{} uncommitted change{}", r.dirty, if r.dirty == 1 { "" } else { "s" }), r.name.clone(), Button::new(("home-open", id(1))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
+                    rows.push(need_row("pencil", Tone::Wait, format!("{} uncommitted change{}", r.dirty, if r.dirty == 1 { "" } else { "s" }), name.clone(), Button::new(("home-open", id(1))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
                 }
                 if r.ahead > 0 {
                     let p = path.clone();
-                    rows.push(need_row("arrow-up", Tone::Wait, format!("{} commit{} not pushed on {}", r.ahead, if r.ahead == 1 { "" } else { "s" }, r.branch), r.name.clone(), Button::new(("home-push", id(2))).small().outline().label("Push").on_click(move |_, window, cx| with_project(PathBuf::from(&p), window, cx, |p, window, cx| crate::ops::push_current(&p, window, cx))).into_any_element(), cx));
+                    rows.push(need_row("arrow-up", Tone::Wait, format!("{} commit{} not pushed on {}", r.ahead, if r.ahead == 1 { "" } else { "s" }, r.branch), name.clone(), Button::new(("home-push", id(2))).small().outline().label("Push").on_click(move |_, window, cx| with_project(PathBuf::from(&p), window, cx, |p, window, cx| crate::ops::push_current(&p, window, cx))).into_any_element(), cx));
                 }
                 for (bix, b) in r.unpushed.iter().enumerate().filter(|(_, b)| b.name != r.branch) {
                     let p = path.clone();
                     let branch = b.name.clone();
-                    rows.push(need_row("git-branch", Tone::Wait, format!("{} has {} commit{} no remote has", b.name, b.count, if b.count == 1 { "" } else { "s" }), r.name.clone(), Button::new(("home-push-b", id(10 + bix))).small().outline().label("Push").on_click(move |_, window, cx| {
+                    rows.push(need_row("git-branch", Tone::Wait, format!("{} has {} commit{} no remote has", b.name, b.count, if b.count == 1 { "" } else { "s" }), name.clone(), Button::new(("home-push-b", id(10 + bix))).small().outline().label("Push").on_click(move |_, window, cx| {
                         let branch = branch.clone();
                         with_project(PathBuf::from(&p), window, cx, move |p, _, cx| crate::ops::push_branch(&p, branch, true, cx))
                     }).into_any_element(), cx));
@@ -367,7 +369,7 @@ impl HomeView {
                 if r.trunk_behind > 0 {
                     if let Some(trunk) = r.trunk.clone() {
                         let p = path.clone();
-                        rows.push(need_row("arrow-down", Tone::None, format!("{trunk} is {} behind", r.trunk_behind), r.name.clone(), Button::new(("home-pull", id(3))).small().outline().label("Pull").on_click(move |_, window, cx| {
+                        rows.push(need_row("arrow-down", Tone::None, format!("{trunk} is {} behind", r.trunk_behind), name.clone(), Button::new(("home-pull", id(3))).small().outline().label("Pull").on_click(move |_, window, cx| {
                             let trunk = trunk.clone();
                             with_project(PathBuf::from(&p), window, cx, move |p, _, cx| {
                                 p.update(cx, |p, cx| p.op("Pulling…", move |s| commands::pull_branch(s, trunk, None).map(|_| ()), |_, _, _| {}, cx))
@@ -377,12 +379,12 @@ impl HomeView {
                 }
                 if r.old_stashes > 0 {
                     let p = path.clone();
-                    rows.push(need_row("archive", Tone::None, format!("{} stash{} older than two weeks (oldest {} days)", r.old_stashes, if r.old_stashes == 1 { "" } else { "es" }, r.oldest_stash_days), r.name.clone(), Button::new(("home-stash", id(4))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
+                    rows.push(need_row("archive", Tone::None, format!("{} stash{} older than two weeks (oldest {} days)", r.old_stashes, if r.old_stashes == 1 { "" } else { "es" }, r.oldest_stash_days), name.clone(), Button::new(("home-stash", id(4))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
                 }
                 if !r.gone.is_empty() {
                     let p = path.clone();
                     let names = r.gone.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                    rows.push(need_row("git-branch", Tone::None, format!("Branches whose upstream is gone: {names}"), r.name.clone(), Button::new(("home-gone", id(5))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
+                    rows.push(need_row("git-branch", Tone::None, format!("Branches whose upstream is gone: {names}"), name.clone(), Button::new(("home-gone", id(5))).small().ghost().label("Open").on_click(cx.listener(move |this, _, _, cx| this.open(&p, cx))).into_any_element(), cx));
                 }
             }
         }

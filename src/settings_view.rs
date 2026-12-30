@@ -107,6 +107,7 @@ pub const SETTINGS: &[Setting] = &[
     setting!("profile_match", "behaviour", "Profiles and repositories", "When a repository belongs to another profile", "", "profile switch account owner"),
     setting!("notify", "behaviour", "Profiles and repositories", "Notify about checks and reviews on my pull requests", "", "notifications ci checks reviews pr mr"),
     setting!("wt_tab", "behaviour", "Profiles and repositories", "Open a worktree in the tab it was clicked from", "", "worktree tab swap replace switch same current new tab"),
+    setting!("sidebar_tab", "behaviour", "Profiles and repositories", "Same sidebar tab in every project", "Branches or Files; off: each project remembers its own", "sidebar branches files tab switch remember per project all projects"),
     setting!("graph_page", "behaviour", "The graph", "Commits to load at a time", "", "graph history page size limit"),
     setting!("code_size", "editor", "", "Code font size", "", "editor text mono monospace"),
     setting!("code_font", "editor", "", "Code font", "", "font family typeface monospace jetbrains fira"),
@@ -981,6 +982,20 @@ impl SettingsView {
             "profile_match" => row(select(id, &g.profile_match, &[("ask", "Ask whether to use that profile for it"), ("switch", "Use that profile for it"), ("off", "Do nothing")], 320., |v, cx| set_global(cx, |g| g.profile_match = v)).into_any_element()),
             "notify" => toggle(g.check_notifications, |g, v| g.check_notifications = v),
             "wt_tab" => toggle(g.worktree_replaces_tab, |g, v| g.worktree_replaces_tab = v),
+            "sidebar_tab" => {
+                let on = g.shared_sidebar_tab;
+                row(Switch::new(id).checked(on).on_click(move |_, _, cx| {
+                    // Turned on, every project follows the one that is open now.
+                    let open = crate::app::active_project(cx).map(|p| {
+                        let root = p.read(cx).root.to_string_lossy().into_owned();
+                        crate::shell_store::sidebar_mode(cx, &root)
+                    });
+                    if let (false, Some(mode)) = (on, open) {
+                        crate::shell_store::update(cx, |s| s.sidebar_mode = mode.to_string());
+                    }
+                    set_global(cx, |g| g.shared_sidebar_tab = !on);
+                }).into_any_element())
+            }
             "graph_page" => row(stepper(id, g.graph_page_size as i64, 100, 20_000, 100, |v, cx| set_global(cx, |g| g.graph_page_size = v as usize)).into_any_element()),
             "code_size" => row(stepper(id, g.editor_font_size as i64, 9, 28, 1, |v, cx| set_global(cx, |g| g.editor_font_size = v as u32)).into_any_element()),
             "code_font" => row(select(id, &g.code_font, &[("jetbrains-mono", "JetBrains Mono"), ("fira-code", "Fira Code"), ("system", "The system’s monospace")], 240., |v, cx| set_global(cx, |g| g.code_font = v)).into_any_element()),

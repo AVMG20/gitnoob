@@ -16,8 +16,15 @@ pub struct UiState {
     pub review_files_width: f32,
     pub sidebar_hidden: bool,
     pub right_hidden: bool,
-    /// "branches" | "files"
+    /// "branches" | "files", in every project while `Global::shared_sidebar_tab` is on. Read it
+    /// through `sidebar_mode()`.
     pub sidebar_mode: String,
+    /// The same per repository root, for when that setting is off. A project not in here shows
+    /// `sidebar_mode`.
+    pub sidebar_modes: BTreeMap<String, String>,
+    /// Names given to projects, per repository root. One not in here is called after its folder.
+    /// Read it through `project_name()`.
+    pub project_names: BTreeMap<String, String>,
     /// Sidebar sections that are collapsed ("locals", "remotes", "tags", ...).
     pub closed_sections: BTreeSet<String>,
     /// Sidebar section heights (px, used as weights: open sections share the height in these
@@ -32,6 +39,8 @@ pub struct UiState {
     pub tree_compact: bool,
     /// The Scratches folder at the end of the Files tree is open (in every project).
     pub scratches_open: bool,
+    /// How much of the Files tree's height the open Scratches folder may take (0 to 1).
+    pub scratches_share: f32,
     /// The ending the last scratch was made with, offered first for the next.
     pub scratch_ext: String,
     /// Search window toggles.
@@ -101,6 +110,8 @@ impl Default for UiState {
             sidebar_hidden: false,
             right_hidden: false,
             sidebar_mode: "branches".into(),
+            sidebar_modes: BTreeMap::new(),
+            project_names: BTreeMap::new(),
             closed_sections: ["tags".to_string()].into_iter().collect(),
             closed_folders: BTreeSet::new(),
             section_heights: BTreeMap::new(),
@@ -108,6 +119,7 @@ impl Default for UiState {
             tree_show_ignored: true,
             tree_compact: true,
             scratches_open: false,
+            scratches_share: 0.3,
             scratch_ext: String::new(),
             search_case: false,
             search_word: false,
@@ -123,6 +135,34 @@ impl Default for UiState {
             diff_split: false,
             changes_tree: false,
             commit_drafts: BTreeMap::new(),
+        }
+    }
+}
+
+impl UiState {
+    fn sidebar_mode_of(&self, root: &str, shared: bool) -> &'static str {
+        let own = if shared { None } else { self.sidebar_modes.get(root) };
+        if own.unwrap_or(&self.sidebar_mode) == "files" { "files" } else { "branches" }
+    }
+
+    fn set_sidebar_mode_of(&mut self, root: &str, shared: bool, mode: &str) {
+        if shared {
+            self.sidebar_mode = mode.to_string();
+        } else {
+            self.sidebar_modes.insert(root.to_string(), mode.to_string());
+        }
+    }
+
+    fn project_name_of(&self, root: &str) -> String {
+        self.project_names.get(root).cloned().unwrap_or_else(|| folder_name(root))
+    }
+
+    fn set_project_name_of(&mut self, root: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || name == folder_name(root) {
+            self.project_names.remove(root);
+        } else {
+            self.project_names.insert(root.to_string(), name.to_string());
         }
     }
 }
@@ -178,6 +218,32 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut UiState)) {
     }
 }
 
+/// The sidebar tab `root` shows: "branches" or "files".
+pub fn sidebar_mode(cx: &App, root: &str) -> &'static str {
+    get(cx).sidebar_mode_of(root, crate::state::config(cx).global.shared_sidebar_tab)
+}
+
+/// Shows sidebar tab `mode` in `root`, or in every project when they share it.
+pub fn set_sidebar_mode(cx: &mut App, root: &str, mode: &str) {
+    let shared = crate::state::config(cx).global.shared_sidebar_tab;
+    update(cx, |s| s.set_sidebar_mode_of(root, shared, mode));
+}
+
+/// The name of the folder at `root`.
+pub fn folder_name(root: &str) -> String {
+    std::path::Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// What the project at `root` is called in the app: the name it was given, else its folder's.
+pub fn project_name(cx: &App, root: &str) -> String {
+    get(cx).project_name_of(root)
+}
+
+/// Calls the project at `root` `name`; empty or the folder's own name undoes that.
+pub fn set_project_name(cx: &mut App, root: &str, name: &str) {
+    update(cx, |s| s.set_project_name_of(root, name));
+}
+
 /// Remembers `path` as recently opened in `repo`.
 pub fn touch_recent_file(cx: &mut App, repo: &str, path: &str) {
     let (repo, path) = (repo.to_string(), path.to_string());
@@ -187,4 +253,57 @@ pub fn touch_recent_file(cx: &mut App, repo: &str, path: &str) {
         list.insert(0, path);
         list.truncate(50);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_sidebar_tab_is_the_same_in_every_project() {
+        let mut s = UiState::default();
+        s.set_sidebar_mode_of("/a", true, "files");
+        assert_eq!(s.sidebar_mode_of("/a", true), "files");
+        assert_eq!(s.sidebar_mode_of("/b", true), "files");
+        assert!(s.sidebar_modes.is_empty());
+    }
+
+    #[test]
+    fn a_sidebar_tab_per_project_leaves_the_others_alone() {
+        let mut s = UiState::default();
+        s.set_sidebar_mode_of("/a", false, "files");
+        assert_eq!(s.sidebar_mode_of("/a", false), "files");
+        assert_eq!(s.sidebar_mode_of("/b", false), "branches");
+        // Kept across a restart.
+        let s: UiState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.sidebar_mode_of("/a", false), "files");
+    }
+
+    #[test]
+    fn a_project_without_a_sidebar_tab_of_its_own_starts_with_the_shared_one() {
+        let mut s = UiState::default();
+        s.set_sidebar_mode_of("/a", true, "files");
+        s.set_sidebar_mode_of("/a", false, "branches");
+        assert_eq!(s.sidebar_mode_of("/a", false), "branches");
+        assert_eq!(s.sidebar_mode_of("/b", false), "files");
+    }
+
+    #[test]
+    fn a_renamed_project_keeps_its_name_until_it_is_undone() {
+        let mut s = UiState::default();
+        assert_eq!(s.project_name_of("/code/shop-m2"), "shop-m2");
+        s.set_project_name_of("/code/shop-m2", "  The shop ");
+        assert_eq!(s.project_name_of("/code/shop-m2"), "The shop");
+        // Another folder of the same name is another project.
+        assert_eq!(s.project_name_of("/old/shop-m2"), "shop-m2");
+        // Kept across a restart.
+        let mut s: UiState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.project_name_of("/code/shop-m2"), "The shop");
+        for undo in ["", "shop-m2"] {
+            s.set_project_name_of("/code/shop-m2", "The shop");
+            s.set_project_name_of("/code/shop-m2", undo);
+            assert_eq!(s.project_name_of("/code/shop-m2"), "shop-m2");
+            assert!(s.project_names.is_empty());
+        }
+    }
 }

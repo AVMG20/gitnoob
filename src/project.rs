@@ -203,7 +203,7 @@ impl Drop for Project {
 
 impl Project {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = crate::shell_store::project_name(cx, &root.to_string_lossy());
         let limit = state::config(cx).global.graph_page_size.max(100);
         let mut this = Project {
             root,
@@ -254,6 +254,15 @@ impl Project {
         cx.on_release(|this, cx| closed(&this.root, cx)).detach();
         this.refresh(Refresh::ALL, cx);
         this
+    }
+
+    /// Shows the project under `name`, which only the app knows: the folder keeps its own. Empty
+    /// goes back to the folder's.
+    pub fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        let root = self.root.to_string_lossy().into_owned();
+        crate::shell_store::set_project_name(cx, &root, name);
+        self.name = crate::shell_store::project_name(cx, &root).into();
+        cx.notify();
     }
 
     fn start_watch(&mut self, cx: &mut Context<Self>) {

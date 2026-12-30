@@ -173,6 +173,8 @@ In the GPUI app, typing with the tree focused narrows the rows that are on scree
 
 Notes and snippets that belong to no repository. They sit in one flat folder, `scratches/` next to `config.json`, and every project shows the same ones in the Scratches folder under its own files. `crates/core/src/scratch.rs` does the disk work and `src/scratch.rs` holds the one list all trees share. When an editor saves a scratch it says so there, so the same file open in another project's tab reads it again. Tree rows for scratches have paths starting with a NUL (`scratch::ROOT`), which no file can have; anything that hands tree paths to git has to leave those out (`selected_files`).
 
+The folder stays in view under the files and scrolls on its own. Open, it takes at most `scratches_share` of the tree's height (30% until you drag the edge above it; a double click on the edge resets it), or more when the files leave room.
+
 ⌘N makes one: pick a kind, or type a name with an ending.
 
 ### Changing files from the tree

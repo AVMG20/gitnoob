@@ -117,14 +117,15 @@ impl Picker {
             }
             let path = PathBuf::from(&p.path);
             let is_open = open.contains(&path);
-            let text = format!("{} {}", p.name, p.path);
-            let Some((score, positions)) = shell_fuzzy::score(q, &p.name).or_else(|| shell_fuzzy::score(q, &text).map(|(s, _)| (s - 50, Vec::new()))) else { continue };
+            let name = crate::shell_store::project_name(cx, &p.path);
+            let text = format!("{name} {}", p.path);
+            let Some((score, positions)) = shell_fuzzy::score(q, &name).or_else(|| shell_fuzzy::score(q, &text).map(|(s, _)| (s - 50, Vec::new()))) else { continue };
             let home = std::env::var("HOME").unwrap_or_default();
             let shown = if !home.is_empty() && p.path.starts_with(&home) { format!("~{}", &p.path[home.len()..]) } else { p.path.clone() };
             out.push(Entry {
                 item: Item::Repo(path),
                 icon: if is_open || tab { "folder-git-2" } else { "folder" },
-                label: p.name.clone().into(),
+                label: name.into(),
                 positions,
                 hint: Some(if is_open { format!("{shown} · open").into() } else { shown.into() }),
                 keys: None,

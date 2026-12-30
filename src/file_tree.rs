@@ -7,7 +7,8 @@
 //! with the tree focused narrows the rows that are on screen (`narrow`), and reads nothing.
 //!
 //! Below the repository's files is the Scratches folder (`scratch.rs`), the same in every project.
-//! Its rows have paths no file can have (`scratch::is_row`), and nothing that goes to git or the
+//! It scrolls on its own, in a share of the height that can be dragged, so many scratches do not
+//! push the files out. Its rows have paths no file can have (`scratch::is_row`), and nothing that goes to git or the
 //! work tree may be handed one.
 use crate::actions::*;
 use crate::assets::Lucide;
@@ -17,7 +18,7 @@ use crate::scratch;
 use crate::shell_dialogs::{Prompt, confirm, copy, prompt};
 use crate::shell_menu;
 use crate::shell_store;
-use crate::shell_widgets::icon_button;
+use crate::shell_widgets::{EdgeEvent, icon_button, resize_edge};
 use crate::state;
 use crate::theme::{u, ui};
 use crate::views::CenterItem;
@@ -29,9 +30,12 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Icon, IconName, h_flex, v_flex};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
+const ROW_H: f32 = 30.;
 const INDENT: f32 = 14.;
 
 /// Drag payload: files / folders from the tree.
@@ -90,6 +94,17 @@ pub struct FileTree {
     deleted: HashMap<String, Vec<String>>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// Where the Scratches folder is in `rows`; what comes after it is in the folder.
+    scratches_at: Option<usize>,
+    scratch_scroll: UniformListScrollHandle,
+    /// The laid-out heights of the files and of the scratches under them (window pixels).
+    heights: Rc<Cell<(f32, f32)>>,
+    /// The edge between the two is held.
+    edge: Rc<Cell<bool>>,
+    /// Where the pointer took the edge, and the heights then.
+    grab: Option<(Pixels, f32, f32)>,
+    /// The scratches' share while the edge is dragged; saved when it is let go.
+    share: Option<f32>,
     _subs: Vec<Subscription>,
 }
 
@@ -150,6 +165,12 @@ impl FileTree {
             deleted: HashMap::new(),
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            scratches_at: None,
+            scratch_scroll: UniformListScrollHandle::new(),
+            heights: Rc::default(),
+            edge: Rc::default(),
+            grab: None,
+            share: None,
             _subs: subs,
         };
         this.read_status(cx);
@@ -285,7 +306,124 @@ impl FileTree {
             rows = narrow(rows, &self.typed);
         }
         self.depths = Arc::new(rows.iter().map(|r| r.depth).collect());
+        self.scratches_at = rows.iter().rposition(|r| r.path == scratch::ROOT);
         self.rows = Arc::new(rows);
+    }
+
+    /// Brings row `ix` into view, in the list it is in. The Scratches folder itself always is.
+    fn scroll_to(&self, ix: usize, strategy: ScrollStrategy) {
+        match self.scratches_at {
+            Some(at) if ix == at => {}
+            Some(at) if ix > at => self.scratch_scroll.scroll_to_item(ix - at - 1, strategy),
+            _ => self.scroll.scroll_to_item(ix, strategy),
+        }
+    }
+
+    /// The edge above the Scratches folder was pressed, moved, let go or double clicked.
+    fn scratch_edge(&mut self, ev: EdgeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            EdgeEvent::Start(y) => {
+                let (files, scratches) = self.heights.get();
+                self.grab = Some((y, files, scratches));
+            }
+            EdgeEvent::Move(y) => {
+                let (Some((from, files, scratches)), Some(at)) = (self.grab, self.scratches_at) else { return };
+                let tall = |rows: usize| f32::from(u(list_height(rows)).to_pixels(window.rem_size()));
+                let share = share_after(files, scratches, f32::from(y - from), tall(at), tall(self.rows.len() - at - 1), tall(3));
+                self.share = share.or(self.share);
+            }
+            EdgeEvent::End | EdgeEvent::Reset => {
+                self.grab = None;
+                let share = if matches!(ev, EdgeEvent::Reset) { Some(shell_store::UiState::default().scratches_share) } else { self.share };
+                self.share = None;
+                if let Some(share) = share {
+                    shell_store::update(cx, |s| s.scratches_share = share);
+                    // The other projects' trees have the same share.
+                    scratch::entity(cx).update(cx, |_, cx| cx.notify());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The rows in `range` as a list that scrolls on its own, as tall as `weight` gives it but
+    /// not taller than its rows.
+    fn render_list(&self, id: &'static str, range: std::ops::Range<usize>, weight: f32, cx: &mut Context<Self>) -> AnyElement {
+        let start = range.start;
+        let scratches = self.scratches_at.is_some_and(|at| start > at);
+        let scroll = if scratches { &self.scratch_scroll } else { &self.scroll };
+        let list = uniform_list(
+            id,
+            range.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let rows = this.rows.clone();
+                let focused = this.focus_handle.contains_focused(window, cx);
+                let active = this.active_guide();
+                range.filter_map(|i| rows.get(start + i).map(|row| this.render_row(start + i, row, focused, active, cx))).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(scroll)
+        .size_full();
+        let heights = self.heights.clone();
+        let probe = canvas(
+            move |bounds, _, _| {
+                let (files, below) = heights.get();
+                let h = f32::from(bounds.size.height);
+                heights.set(if scratches { (files, h) } else { (h, below) });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let content = list_height(range.len());
+        div()
+            .relative()
+            .w_full()
+            .flex_grow(weight)
+            .flex_shrink(1.)
+            .flex_basis(px(0.))
+            .min_h(u(content.min(list_height(3))))
+            .max_h(u(content))
+            .child(probe)
+            .child(list)
+            .vertical_scrollbar(scroll)
+            .into_any_element()
+    }
+
+    /// The indent guide of the block the cursor is in.
+    fn active_guide(&self) -> Option<(usize, usize, usize)> {
+        let sel = self.cursor.as_ref().and_then(|p| self.rows.iter().position(|r| &r.path == p));
+        crate::shell_widgets::active_block(&self.depths, sel)
+    }
+
+    /// The files, and under them the Scratches folder: its own row, always in view, and what is
+    /// in it.
+    fn render_lists(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count = self.rows.len();
+        let files = self.scratches_at.unwrap_or(count);
+        let mut out = Vec::new();
+        let share = self.share.unwrap_or(shell_store::get(cx).scratches_share).clamp(0.01, 0.99);
+        if files > 0 {
+            // In hundreds: flex weights that add up to less than 1 leave room unused.
+            out.push(self.render_list("file-tree", 0..files, (1. - share) * 100., cx));
+        }
+        let Some(at) = self.scratches_at else { return out };
+        let focused = self.focus_handle.contains_focused(window, cx);
+        let open = count > at + 1;
+        let weak = cx.entity().downgrade();
+        let edge = (files > 0 && open).then(|| {
+            resize_edge("ft-scratch-edge", Axis::Vertical, self.edge.clone(), move |ev, window, cx| { weak.update(cx, |this, cx| this.scratch_edge(ev, window, cx)).ok(); }, cx)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(-4.))
+                .h(px(8.))
+        });
+        out.push(div().relative().flex_none().w_full().child(self.render_row(at, &self.rows[at], focused, self.active_guide(), cx)).children(edge).into_any_element());
+        if open {
+            out.push(self.render_list("file-tree-scratches", at + 1..count, share * 100., cx));
+        }
+        out
     }
 
     /// The rows under `dir`, in the core's order (folders first, then by name), with the
@@ -400,7 +538,7 @@ impl FileTree {
         self.cursor = Some(path.to_string());
         self.rebuild(cx);
         if let Some(ix) = self.rows.iter().position(|r| r.path == path) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            self.scroll_to(ix, ScrollStrategy::Center);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -489,7 +627,7 @@ impl FileTree {
         let path = self.rows[next].path.clone();
         self.cursor = Some(path.clone());
         self.selected = [path].into_iter().collect();
-        self.scroll.scroll_to_item(next, ScrollStrategy::Top);
+        self.scroll_to(next, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -532,7 +670,7 @@ impl FileTree {
         self.cursor = best.map(|ix| self.rows[ix].path.clone());
         self.anchor = self.cursor.clone();
         self.selected = self.cursor.iter().cloned().collect();
-        self.scroll.scroll_to_item(best.unwrap_or(0), ScrollStrategy::Top);
+        self.scroll_to(best.unwrap_or(0), ScrollStrategy::Top);
         cx.notify();
         true
     }
@@ -543,7 +681,7 @@ impl FileTree {
         self.typed.clear();
         self.rebuild(cx);
         if let Some(ix) = self.cursor.as_ref().and_then(|c| self.rows.iter().position(|r| &r.path == c)) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            self.scroll_to(ix, ScrollStrategy::Center);
         }
         cx.notify();
     }
@@ -923,7 +1061,7 @@ impl FileTree {
         let mut el = h_flex()
             .id(("ft", ix))
             .relative()
-            .h(u(30.))
+            .h(u(ROW_H))
             .w_full()
             .flex_none()
             .pl(u(10. + row.depth as f32 * INDENT))
@@ -948,7 +1086,8 @@ impl FileTree {
         el = el.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&r, ev, window, cx)));
         let is_scratch = scratch::is_row(&row.path);
         if row.path == scratch::ROOT {
-            el = el.border_t_1().border_color(c.border).child(
+            // On top already when there are no files.
+            el = el.when(ix > 0, |el| el.border_t_1().border_color(c.border)).child(
                 div()
                     .id("new-scratch")
                     .flex_none()
@@ -1010,6 +1149,21 @@ impl FileTree {
         el.context_menu(move |menu, window, cx| Self::build_menu(weak.clone(), &row, menu, window, cx))
         .into_any_element()
     }
+}
+
+/// How tall a list of `rows` rows is (design px).
+fn list_height(rows: usize) -> f32 {
+    rows as f32 * ROW_H
+}
+
+/// The scratches' share of the height once the edge above them moved by `by`, from the heights
+/// both lists had. Neither gets taller than its rows (`all_files`, `all_scratches`) or smaller
+/// than `least`; `None` when that leaves nothing to move.
+fn share_after(files: f32, scratches: f32, by: f32, all_files: f32, all_scratches: f32, least: f32) -> Option<f32> {
+    let total = files + scratches;
+    let lo = all_files.min(least).max(total - all_scratches);
+    let hi = (total - all_scratches.min(least)).min(all_files);
+    (total > 0. && hi - lo > 1.).then(|| 1. - (files + by).clamp(lo, hi) / total)
 }
 
 /// The Scratches folder and, when it is open, what is in it.
@@ -1216,24 +1370,11 @@ impl Focusable for FileTree {
 }
 
 impl Render for FileTree {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = ui(cx);
-        let count = self.rows.len();
-        let list = uniform_list(
-            "file-tree",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                let rows = this.rows.clone();
-                let focused = this.focus_handle.contains_focused(window, cx);
-                let sel = this.cursor.as_ref().and_then(|p| rows.iter().position(|r| &r.path == p));
-                let active = crate::shell_widgets::active_block(&this.depths, sel);
-                range.filter_map(|ix| rows.get(ix).map(|row| this.render_row(ix, row, focused, active, cx))).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .size_full();
+        let lists = self.render_lists(window, cx);
         let show_ignored = shell_store::get(cx).tree_show_ignored;
-        let empty = count == 0;
+        let empty = self.rows.is_empty();
         v_flex()
             .size_full()
             .child(
@@ -1365,12 +1506,14 @@ impl Render for FileTree {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .relative()
                     .drag_over::<DragPaths>(move |s, _, _, _| s.bg(c.accent_soft.opacity(0.4)))
                     .on_drop(cx.listener(|this, d: &DragPaths, window, cx| this.drop_on(d.0.clone(), String::new(), window, cx)))
                     .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.accent_soft.opacity(0.4)))
                     .on_drop(cx.listener(|this, d: &ExternalPaths, _, cx| this.import_external(d.paths().to_vec(), String::new(), cx)))
-                    .child(list)
+                    .children(lists)
                     .when(empty, |el| {
                         el.child(div().absolute().top(u(8.)).left(u(20.)).text_size(u(13.)).text_color(c.placeholder).child(if !self.typed.is_empty() { "Nothing on screen has that in its name" } else if self.query.is_empty() { "Loading…" } else { "No matching files" }))
                     })
@@ -1414,15 +1557,14 @@ impl Render for FileTree {
                                         })),
                                 ),
                         )
-                    })
-                    .vertical_scrollbar(&self.scroll),
+                    }),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, best_match, letters, narrow, scratch_rows, shared_status};
+    use super::{Row, best_match, letters, narrow, scratch_rows, share_after, shared_status};
 
     fn row(path: &str, open: Option<bool>) -> Row {
         Row {
@@ -1478,6 +1620,19 @@ mod tests {
         assert_eq!(letters("énorme.txt", "nor"), [2, 3, 4]);
         assert_eq!(letters("aab", "ab"), [1, 2]);
         assert!(letters("abc", "abcd").is_empty());
+    }
+
+    #[test]
+    fn the_edge_above_the_scratches_stops_at_three_rows_and_at_the_last_one() {
+        // 100 files and 50 scratches in 1000px, the edge at 700.
+        let after = |by| share_after(700., 300., by, 3000., 1500., 90.).unwrap();
+        assert!((after(-200.) - 0.5).abs() < 0.001);
+        assert!((after(900.) - 0.09).abs() < 0.001);
+        assert!((after(-900.) - 0.91).abs() < 0.001);
+        // Four scratches never get more room than they fill.
+        assert!((share_after(900., 100., -500., 3000., 120., 90.).unwrap() - 0.12).abs() < 0.001);
+        // Everything fits: nothing to divide.
+        assert_eq!(share_after(300., 120., 50., 300., 120., 90.), None);
     }
 
     #[test]

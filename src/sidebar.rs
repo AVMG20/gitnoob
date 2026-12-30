@@ -139,7 +139,6 @@ struct Row {
 
 pub struct Sidebar {
     project: Entity<Project>,
-    mode: &'static str,
     files: Entity<FileTree>,
     filter: Entity<InputState>,
     query: String,
@@ -188,10 +187,8 @@ impl Sidebar {
                 _ => {}
             }),
         ];
-        let mode = if shell_store::get(cx).sidebar_mode == "files" { "files" } else { "branches" };
         let mut this = Sidebar {
             project,
-            mode,
             files,
             filter,
             query: String::new(),
@@ -213,11 +210,19 @@ impl Sidebar {
         this
     }
 
+    /// "branches" or "files". Not kept here: projects may share it.
+    fn mode(&self, cx: &App) -> &'static str {
+        shell_store::sidebar_mode(cx, &self.project.read(cx).root.to_string_lossy())
+    }
+
+    fn keep_mode(&self, mode: &str, cx: &mut App) {
+        let root = self.project.read(cx).root.to_string_lossy().into_owned();
+        shell_store::set_sidebar_mode(cx, &root, mode);
+    }
+
     pub fn set_mode(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = if mode == "files" { "files" } else { "branches" };
-        let m = self.mode.to_string();
-        shell_store::update(cx, |s| s.sidebar_mode = m);
-        if self.mode == "files" {
+        self.keep_mode(mode, cx);
+        if mode == "files" {
             self.files.update(cx, |f, cx| f.focus(window, cx));
         } else {
             window.focus(&self.focus_handle, cx);
@@ -234,8 +239,7 @@ impl Sidebar {
     }
 
     pub fn reveal_in_files(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = "files";
-        shell_store::update(cx, |s| s.sidebar_mode = "files".into());
+        self.keep_mode("files", cx);
         let path = path.to_string();
         self.files.update(cx, |f, cx| f.reveal(&path, window, cx));
         cx.notify();
@@ -1615,7 +1619,7 @@ impl Sidebar {
 
     fn render_tidy(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.project.read(cx);
-        if p.tidy.is_empty() || !state::config(cx).global.suggest_tidy || self.mode != "branches" {
+        if p.tidy.is_empty() || !state::config(cx).global.suggest_tidy || self.mode(cx) != "branches" {
             return None;
         }
         let key: String = { let mut v: Vec<String> = p.tidy.iter().map(|t| format!("{}@{}", t.name, t.oid)).collect(); v.sort(); v.join(" ") };
@@ -1718,7 +1722,8 @@ impl Focusable for Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = ui(cx);
-        let mode_ix = if self.mode == "files" { 1 } else { 0 };
+        let mode = self.mode(cx);
+        let mode_ix = if mode == "files" { 1 } else { 0 };
         let weak = cx.entity().downgrade();
         let header = h_flex().h(u(44.)).flex_none().px(u(10.)).gap(u(6.)).child(
             segmented(
@@ -1733,7 +1738,7 @@ impl Render for Sidebar {
             .flex_1(),
         );
 
-        let body: AnyElement = if self.mode == "files" {
+        let body: AnyElement = if mode == "files" {
             div().flex_1().min_h_0().child(self.files.clone()).into_any_element()
         } else {
             let sections = self.render_sections(window, cx);
@@ -1796,7 +1801,7 @@ impl Render for Sidebar {
             .pt(px(0.))
             .child(header)
             .child(body)
-            .when(self.mode == "branches", |el| {
+            .when(mode == "branches", |el| {
                 el.child(
                     h_flex()
                         .h(u(36.))

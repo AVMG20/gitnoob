@@ -202,6 +202,10 @@ pub struct Global {
     /// instead of opening it as a tab of its own.
     #[serde(default)]
     pub worktree_replaces_tab: bool,
+    /// Branches or Files in the sidebar is one choice for every project. Off,
+    /// each project keeps its own.
+    #[serde(default = "yes")]
+    pub shared_sidebar_tab: bool,
     /// How big the window was when it was last closed.
     #[serde(default)]
     pub window: Option<WindowSize>,
@@ -597,6 +601,7 @@ impl Default for Global {
             show_whitespace: false,
             verify_signatures: false,
             worktree_replaces_tab: false,
+            shared_sidebar_tab: true,
             window: None,
             keep_trunk_current: true,
             update_from_trunk: default_update_from_trunk(),

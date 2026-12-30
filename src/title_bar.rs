@@ -5,6 +5,8 @@ use crate::actions::*;
 use crate::app::{DraggedProject, GitnoobApp};
 use crate::assets::Lucide;
 use crate::ops;
+use crate::project::Project;
+use crate::shell_dialogs::{self, Prompt};
 use crate::shell_menu;
 use crate::shortcuts::hint as key_hint;
 use crate::state;
@@ -210,6 +212,8 @@ fn project_tab(app: &GitnoobApp, ix: usize, t: &crate::app::Tab, cx: &mut Contex
     let active = app.active == Some(ix);
     let busy = p.is_busy();
     let root = p.root.display().to_string();
+    let project = t.project.clone();
+    let renamed = *name != *crate::shell_store::folder_name(&root);
     let group: SharedString = format!("ptab-{ix}").into();
     let weak = cx.entity().downgrade();
     h_flex()
@@ -267,7 +271,13 @@ fn project_tab(app: &GitnoobApp, ix: usize, t: &crate::app::Tab, cx: &mut Contex
         .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| this.move_tab(d.ix, ix, cx)))
         .context_menu(move |menu: PopupMenu, _, _| {
             let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+            let (p1, p2) = (project.clone(), project.clone());
             shell_menu::menu(menu)
+                .item(shell_menu::item("Rename…").icon(Icon::new(Lucide("pencil"))).on_click(move |_, window, cx| rename_project(&p1, window, cx)))
+                .when(renamed, |menu| {
+                    menu.item(shell_menu::item("Use the folder’s name").icon(Icon::new(Lucide("undo-2"))).on_click(move |_, _, cx| p2.update(cx, |p, cx| p.rename("", cx))))
+                })
+                .separator()
                 .item(shell_menu::item("Close").keys("⌘W").on_click(move |_, window, cx| {
                     w1.update(cx, |this, cx| this.close_project(ix, window, cx)).ok();
                 }))
@@ -287,6 +297,15 @@ fn project_tab(app: &GitnoobApp, ix: usize, t: &crate::app::Tab, cx: &mut Contex
                 }))
         })
         .into_any_element()
+}
+
+/// Asks for another name to show the project under.
+fn rename_project(project: &Entity<Project>, window: &mut Window, cx: &mut App) {
+    let (name, root) = { let p = project.read(cx); (p.name.clone(), p.root.to_string_lossy().into_owned()) };
+    let folder = crate::shell_store::folder_name(&root);
+    let project = project.clone();
+    let ask = Prompt::new("Rename project").label("Name").initial(name).ok("Rename").hint(format!("Only what gitnoob calls it. The folder stays {folder}."));
+    shell_dialogs::prompt(window, cx, ask, move |name, _, cx| project.update(cx, |p, cx| p.rename(&name, cx)));
 }
 
 // ------------------------------------------------------------------------------- toolbar
