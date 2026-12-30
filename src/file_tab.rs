@@ -147,7 +147,6 @@ impl FileTab {
             }
         })];
         let as_file = prefers_file(&spec, cx);
-        let scratch = matches!(spec, FileSpec::Scratch { .. });
         let mut this = Self {
             project,
             spec,
@@ -160,7 +159,7 @@ impl FileTab {
             image: None,
             image_diff: None,
             had_changes: false,
-            blame: crate::shell_store::get(cx).blame && !scratch,
+            blame: false,
             history: None,
             pending_line: opts.line,
             svg_source: false,
@@ -173,9 +172,7 @@ impl FileTab {
         if this.mode == Mode::Diff && matches!(this.spec, FileSpec::Work { .. }) && this.project.read(cx).status.is_some() && !this.status(cx).changed() {
             this.mode = Mode::File;
         }
-        if cfg!(debug_assertions) && std::env::var("GITNOOB_BLAME").is_ok() && this.mode == Mode::File {
-            this.blame = true;
-        }
+        this.blame = this.wants_blame(cx);
         this.ensure_view(window, cx);
         this
     }
@@ -390,10 +387,6 @@ impl FileTab {
                 }
             }
         }
-        // "Blame" from a menu turns the shared setting on: an open tab follows it too.
-        if crate::shell_store::get(cx).blame && !self.blame && !self.is_scratch() && mode == Mode::File {
-            self.toggle_blame(window, cx);
-        }
     }
 
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,7 +480,12 @@ impl FileTab {
                     let sub = cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, _, cx| match ev {
                         EditorEvent::Edited => cx.emit(FileTabEvent::Edited),
                         EditorEvent::Changed => {
-                            this.blame = this.editor.as_ref().is_some_and(|e| e.read(cx).blame.is_some());
+                            // Closed from the column's own menu: that counts for every file too.
+                            let on = this.editor.as_ref().is_some_and(|e| e.read(cx).blame.is_some());
+                            if on != this.blame {
+                                this.blame = on;
+                                crate::shell_store::update(cx, |s| s.blame = on);
+                            }
                             cx.emit(FileTabEvent::Changed);
                             cx.notify();
                         }
@@ -539,6 +537,24 @@ impl FileTab {
             });
         }
         self.set_mode(mode, window, cx);
+    }
+
+    /// The blame column is one setting for all files. A scratch has no history to show.
+    fn wants_blame(&self, cx: &App) -> bool {
+        let debug = cfg!(debug_assertions) && std::env::var("GITNOOB_BLAME").is_ok();
+        !self.is_scratch() && (crate::shell_store::get(cx).blame || debug)
+    }
+
+    /// Follows the setting when it was changed in another tab or from a menu.
+    fn sync_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.wants_blame(cx);
+        if on == self.blame {
+            return;
+        }
+        self.blame = on;
+        if let Some(e) = &self.editor {
+            e.update(cx, |e, cx| e.set_blame(on, window, cx));
+        }
     }
 
     fn toggle_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1153,6 +1169,7 @@ impl FileStatus {
 
 impl Render for FileTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_blame(window, cx);
         let c = ui(cx);
         let body: AnyElement = match self.mode {
             Mode::Diff => {
