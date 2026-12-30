@@ -22,6 +22,7 @@ const JSX: &str = include_str!("highlight/javascript/jsx.scm");
 const GO: &str = include_str!("highlight/go/highlights.scm");
 const RUST: &str = include_str!("highlight/rust/highlights.scm");
 const RUST_INJECTIONS: &str = include_str!("highlight/rust/injections.scm");
+const BLOOD: &str = include_str!("highlight/blood/highlights.scm");
 const JSON: &str = include_str!("highlight/json/highlights.scm");
 const CSS: &str = include_str!("highlight/css/highlights.scm");
 const HTML: &str = include_str!("highlight/html/highlights.scm");
@@ -63,6 +64,7 @@ fn grammars() -> Vec<(&'static str, tree_sitter::Language, String, &'static str,
         ("tsx", tsx(), jsx, "", vec![]),
         ("go", tree_sitter_go::LANGUAGE.into(), GO.into(), "", vec![]),
         ("rust", tree_sitter_rust::LANGUAGE.into(), RUST.into(), RUST_INJECTIONS, vec!["rust"]),
+        ("blood", blood_grammar::LANGUAGE.into(), BLOOD.into(), "", vec![]),
         ("json", tree_sitter_json::LANGUAGE.into(), JSON.into(), "", vec![]),
         ("css", tree_sitter_css::LANGUAGE.into(), CSS.into(), "", vec![]),
         ("html", tree_sitter_html::LANGUAGE.into(), HTML.into(), HTML_INJECTIONS, vec!["javascript", "css"]),
@@ -185,6 +187,7 @@ pub fn for_path(path: &str) -> &'static str {
     let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "rs" => "rust",
+        "blood" => "blood",
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "tsx",
         "js" | "mjs" | "cjs" | "jsx" => "javascript",
@@ -215,6 +218,7 @@ pub fn display_name(path: &str) -> &'static str {
     }
     match for_path(path) {
         "rust" => "Rust",
+        "blood" => "Blood",
         "typescript" => "TypeScript",
         "tsx" => "TSX",
         "javascript" => "JavaScript",
@@ -310,6 +314,7 @@ mod tests {
             ("tsx", "const A = ({ n }: P) => <div className=\"x\">{n}</div>;\n"),
             ("go", "package main\nfunc main() { var n int = 1; fmt.Println(n) }\n"),
             ("rust", "fn main() { let s: &str = \"x\"; println!(\"{s}\"); }\n"),
+            ("blood", "priv fn Repo.star(r: Repo) -> i64 needs { sql.Db } { sql\"SELECT 1\".scalar<i64>() }\n"),
             ("json", "{\"a\": [1, true, null, \"s\"]}\n"),
             ("css", ".a > b:hover { color: #fff; margin: 0 auto; }\n"),
             ("html", "<!DOCTYPE html><p class=\"x\">Hi &amp; bye</p><!-- c -->\n"),
@@ -380,6 +385,28 @@ mod tests {
         assert_eq!(colour_of("rust", code, "'a", 0), Some(key("label")));
         assert_eq!(colour_of("rust", code, "i32", 0), Some(key("type")));
         assert_eq!(colour_of("rust", code, "Some", 0), Some(key("variant")));
+    }
+
+    #[::core::prelude::v1::test]
+    fn blood_tokens() {
+        let code = "/// A repository.\nnamespace hub\n\n@derive(sql.Row)\npriv struct Repo { id: i64, open: bool = false }\n\nfn Ctx.repo(c: Ctx) -> Repo needs { sql.Db } fails { Refused } {\n    let id = sql\"\"\"\n        SELECT id FROM repos WHERE kind = 'x' AND id = ${c.id}\n    \"\"\".scalar_opt<i64>()? ?? return .None\n    if !c.can_write { fail missing(\"Repo\") }\n    assert id > 0\n    c.load(id)\n}\n";
+        for word in ["namespace", "priv", "struct", "fn", "needs", "fails", "let", "return", "if", "fail ", "assert"] {
+            assert_eq!(colour_of("blood", code, word, 0), Some(key("keyword")), "{word}");
+        }
+        for (token, nth, name) in [("i64", 0, "type"), ("i64", 1, "type"), ("bool", 0, "type"), ("Ctx", 0, "type"), ("Db", 0, "type"), ("Refused", 0, "type"), ("None", 0, "variant"), ("SELECT", 0, "string"), ("'x'", 0, "string"), ("missing", 0, "function"), ("load", 0, "function"), ("derive", 0, "attribute"), ("/// A", 0, "comment.doc")] {
+            assert_eq!(colour_of("blood", code, token, nth), Some(key(name)), "{token}");
+        }
+        // A quote inside `${..}` does not end the string.
+        let nested = "let a = \"${b.replace(\"/\", \"-\")}.zip\"\nlet c = 1\ntest \"it\" { }\n";
+        assert_eq!(colour_of("blood", nested, "zip", 0), Some(key("string")));
+        assert_eq!(colour_of("blood", nested, "replace", 0), Some(key("function")));
+        assert_eq!(colour_of("blood", nested, "let", 1), Some(key("keyword")));
+        assert_eq!(colour_of("blood", nested, "test", 0), Some(key("keyword")));
+        // A hunk from the middle of a function.
+        let hunk = "    }\n    let a = 1\n}\n\nfn b() {\n    return a\n";
+        assert_eq!(colour_of("blood", hunk, "let", 0), Some(key("keyword")));
+        assert_eq!(colour_of("blood", hunk, "return", 0), Some(key("keyword")));
+        assert_eq!(for_path("src/app.blood"), "blood");
     }
 
     #[::core::prelude::v1::test]

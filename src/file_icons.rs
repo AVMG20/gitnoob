@@ -50,6 +50,7 @@ pub fn for_name(name: &str) -> FileIcon {
         "vue" => letters("V", 0x7ec699),
         "go" => letters("GO", 0x56b6c2),
         "rs" => letters("RS", 0xd19a66),
+        "blood" => icon("blood", 0xc4283a),
         "py" => letters("PY", 0x74ade8),
         "rb" => letters("RB", 0xe06c75),
         "java" => letters("J", 0xd19a66),

@@ -705,6 +705,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blood-grammar"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "borsh"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2082,6 +2090,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "blood-grammar",
  "gitnoob-core",
  "gpui",
  "gpui-component",

@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/core"]
+members = [".", "crates/core", "crates/blood-grammar"]
 exclude = ["src-tauri", "vendor/gpui_platform_apple"]
 
 [package]
@@ -45,6 +45,7 @@ tree-sitter-bash = "0.23"
 # Grammars gpui-component doesn't ship. Both only depend on tree-sitter-language.
 tree-sitter-xml = "0.7"
 tree-sitter-containerfile = "0.9"
+blood-grammar = { path = "crates/blood-grammar" }
 base64 = "0.22"
 libc = "0.2"
 image = { version = "0.25", default-features = false }
