@@ -1157,7 +1157,13 @@ impl GraphView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(if current_hit { c.match_fg } else { c.text })
+                    .text_color(if current_hit {
+                        c.match_fg
+                    } else if quiet_message(merge, stash.is_some(), selected || marked || is_hit) {
+                        c.muted
+                    } else {
+                        c.text
+                    })
                     .when(current_hit, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(summary.clone()),
             );
@@ -1946,12 +1952,27 @@ fn skeleton(cx: &App) -> impl IntoElement {
     }))
 }
 
+/// Whether a row's message steps back to the muted colour: merges do, so the commits that carry
+/// the work stand out. Not while the row is selected, marked or a search hit. A stash also has
+/// more than one parent, but it is not a merge.
+fn quiet_message(merge: bool, stash: bool, picked: bool) -> bool {
+    merge && !stash && !picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cols() -> Columns {
         Columns::default()
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_merges_nobody_picked_are_muted() {
+        assert!(quiet_message(true, false, false));
+        assert!(!quiet_message(false, false, false));
+        assert!(!quiet_message(true, true, false));
+        assert!(!quiet_message(true, false, true));
     }
 
     #[::core::prelude::v1::test]
